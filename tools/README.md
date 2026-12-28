@@ -1,83 +1,83 @@
-# PV Forecast Tools
+# Train a forecast for your roof
 
-Optional local tools for creating a trained PV forecast model. Home Assistant does not load this folder.
+The [integration](../README.md) includes an example model. To train your own, you need 15-minute PV readings and a computer outside Home Assistant.
 
-## Setup
+## 1. Set up your site
+
+Use Python 3.11+ and the full repository. Start in its root folder.
 
 ```bash
 cd tools
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-playwright install chromium
-cp .env.example .env
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp -n .env.example .env
 ```
 
-Fill in `LATITUDE` and `LONGITUDE` in `.env`. For SunnyPortal scraping, also fill in `SUNNYPORTAL_EMAIL` and `SUNNYPORTAL_PASSWORD`.
+Stay in `tools/` and edit your local copy of [the settings](.env.example) in `.env`.
 
-If you do not use SunnyPortal, only fill in the location/PV values and create this file yourself:
+| Setting | What to enter |
+| --- | --- |
+| `LATITUDE`, `LONGITUDE`, `TIMEZONE` | Your site and local time zone, e.g. `Europe/Vienna` |
+| `PV_PANEL_AZIMUTH_DEG`, `PV_PANEL_TILT_DEG` | South-facing roof with 35° tilt → `180` and `35` |
+| `START_DATE`, `END_DATE`, `ML_START_DATE`, `ML_END_DATE` | Match both ranges to your readings, inclusive (`YYYY-MM-DD`) |
+| `WEATHER_SECONDARY_FORECAST_MODEL` | An Open-Meteo model covering your site |
+| `PV_OBSERVED_PEAK_W` | Known peak in watts, or leave blank to use the training maximum |
 
-```text
-tools/data/pv_measurements/pv_measurements.csv
-```
+Open-Meteo receives your coordinates and panel angles. Keep `.env`, measurements, logs and model files private.
 
-Required layout:
+## 2. Add your readings
+
+Save your data as `data/pv_measurements/pv_measurements.csv`. Use **average AC power in watts** and include UTC offsets for clock changes.
 
 ```csv
 timestamp,pv_power_w
-2026-06-01 10:00:00,4321.0
-2026-06-01 10:15:00,4780.0
+2026-05-01T10:00:00+02:00,4321
+2026-05-01T10:15:00+02:00,4780
 ```
 
-## Scripts
-
-- `update_data.py`: downloads SunnyPortal data, fetches historical Open-Meteo data, and rebuilds the dataset.
-- `train.py`: builds the dataset if needed and trains the XGBoost model.
-- `pv_measurements.py`: converts SunnyPortal raw CSV files to the generic `pv_measurements.csv`.
-- `scrapers/sunnyportal.py`: downloads SunnyPortal Energy Balance CSV files.
-- `scrapers/weather.py`: fetches historical Open-Meteo forecast and observed weather CSV files.
-- `ml/build_dataset.py`: creates the ML training dataset.
-- `ml/train_model.py`: trains the model and writes model artifacts.
-- `config/settings.py`: reads `.env` and defines local paths/settings.
-
-## Commands
+The first row means 4,321 W from 10:00 to 10:15. This command adds weather data without overwriting your CSV.
 
 ```bash
-venv/bin/python update_data.py
-venv/bin/python train.py
+python update_data.py --skip-pv --skip-measurements
 ```
 
-Useful `update_data.py` flags:
+<details>
+<summary>Alternative · Create the CSV from SunnyPortal</summary>
 
-- `--skip-pv`: do not download SunnyPortal raw files, but still rebuild `pv_measurements.csv`.
-- `--skip-measurements`: keep your existing `pv_measurements.csv`.
-- `--skip-weather`: keep existing Open-Meteo CSV files.
-- `--skip-dataset`: keep the existing ML dataset.
+Both options overwrite the measurements CSV. Back it up first.
 
-Without SunnyPortal, place your own `pv_measurements.csv` first and run:
+**Existing exports** · Put semicolon-separated `Energy_Balance_YYYY_MM_DD.csv` files in `data/sunnyportal_raw/` and run `python update_data.py --skip-pv`.
+
+**Download** · Only export data with permission. Set `SUNNYPORTAL_EMAIL` and `SUNNYPORTAL_PASSWORD` in your private `.env`.
 
 ```bash
-venv/bin/python update_data.py --skip-pv --skip-measurements
-venv/bin/python train.py
+playwright install chromium
+python update_data.py
 ```
 
-Data folders:
+Compare a day with the portal before training.
 
-- `data/sunnyportal_raw/`: SunnyPortal-only raw CSV files.
-- `data/pv_measurements/`: generic PV measurements CSV.
-- `data/ml/`: generated training dataset and weather feature files.
+- Use W or kW. A missing unit defaults to W.
+- For interval-end timestamps, set `SUNNYPORTAL_TIMESTAMP=end`.
+- For thousands separators, set `SUNNYPORTAL_NUMBER_FORMAT=en` or `de`.
 
-The trained Home Assistant model files are written to:
+After changing these settings, run `python update_data.py --skip-pv --skip-weather`.
 
-```text
-tools/models/pv_forecast_xgboost/model.json
-tools/models/pv_forecast_xgboost/features.json
+</details>
+
+## 3. Train and check
+
+```bash
+python train.py --skip-dataset
 ```
 
-Copy those two files to your Home Assistant model directory, for example:
+The chronological split is 70% training, 15% validation and 15% testing. In `models/pv_forecast_xgboost/metrics.json`, check the daylight test count and average error (`mae_w`). Ignore scores with zero samples.
 
-```text
-/config/pv_forecast_planner/models/default/
-```
+## 4. Use it in Home Assistant
 
-Generated data stays in `tools/data/` and is ignored by git.
+1. Copy **model.json** and **features.json** together from `models/pv_forecast_xgboost/` to a new folder such as `/config/pv_forecast_planner/models/roof/`.
+2. Open **PV Forecast Planner → Configure → Site and model → Load my own model**. Enter the folder path and match your site, time zone and panel angles.
+3. Under **Forecast and refresh**, select the same secondary weather model.
+
+Historical scores can't predict day-ahead accuracy. Save today's forecast for tomorrow and compare it with tomorrow's readings. More on [weather files and timing](../docs/model.md).

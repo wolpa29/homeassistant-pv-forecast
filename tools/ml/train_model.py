@@ -1,23 +1,19 @@
-#!/usr/bin/env python3
 """Trainiert das finale XGBoost-Modell fuer die PV-Leistungsprognose."""
 
 import csv
 import json
 import math
 import random
-import shutil
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-
-import matplotlib
-
-matplotlib.use("Agg")
-from matplotlib import pyplot as plt
-from xgboost import XGBRegressor
+from tempfile import TemporaryDirectory
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(
+    0, str(PROJECT_ROOT.parent / "custom_components" / "pv_forecast_planner")
+)
 
 from config.settings import (
     ACTIVE_PV_THRESHOLD_W,
@@ -39,6 +35,10 @@ from config.settings import (
     XGB_REG_LAMBDA,
     XGB_SUBSAMPLE,
 )
+from pv.features import build_feature_matrix as runtime_matrix
+from pv.forecast import get_model, validate_model
+from pv.model import model_checksum
+from pv.physical_model import is_night_interval
 
 DATASET_PATH = ML_DATASET_OUTPUT
 COLUMNS_PATH = ML_DATASET_OUTPUT.with_name(f"{ML_DATASET_OUTPUT.stem}_columns.csv")
@@ -92,45 +92,40 @@ NEIGHBOR_BASE_COLUMNS = [
 
 def read_column_roles():
     with COLUMNS_PATH.open("r", encoding="utf-8", newline="") as file:
-        return {
-            row["column"]: row["role"]
-            for row in csv.DictReader(file)
-        }
+        return {row["column"]: row["role"] for row in csv.DictReader(file)}
 
 
 def load_dataset_rows():
     column_roles = read_column_roles()
     with DATASET_PATH.open("r", encoding="utf-8", newline="") as file:
         reader = csv.DictReader(file)
-        rows = sorted(reader, key=lambda row: row["timestamp"])
+        rows = sorted(reader, key=lambda row: datetime.fromisoformat(row["timestamp"]))
         dataset_header = reader.fieldnames or []
 
     base_feature_columns = [
         column
         for column in dataset_header
-        if column_roles.get(column) in {"feature_time", "feature_forecast", "feature_physical"}
-        and column not in {"timestamp", "date", "time", "pv_measurement_source", TARGET_COLUMN}
+        if column_roles.get(column)
+        in {"feature_time", "feature_forecast", "feature_physical"}
+        and column
+        not in {"timestamp", "date", "time", "pv_measurement_source", TARGET_COLUMN}
     ]
     neighbor_columns = (
-        [
-            column for column in NEIGHBOR_BASE_COLUMNS
-            if column in base_feature_columns
-        ]
+        [column for column in NEIGHBOR_BASE_COLUMNS if column in base_feature_columns]
         if USE_NEIGHBOR_FEATURES
         else []
     )
     return rows, base_feature_columns, neighbor_columns
 
 
-def value_at(rows, index, column):
-    if index < 0:
-        index = 0
-    elif index >= len(rows):
-        index = len(rows) - 1
-    return float(rows[index][column])
-
-
 def build_feature_matrix(rows, base_feature_columns, neighbor_columns):
+    """Use HA feature definitions and stop neighbor windows at gaps and splits."""
+    if len(set(NEIGHBOR_OFFSETS)) != len(NEIGHBOR_OFFSETS) or any(
+        not 0 < abs(n) <= 999 for n in NEIGHBOR_OFFSETS
+    ):
+        raise ValueError(
+            "NEIGHBOR_OFFSETS must contain unique nonzero offsets from -999 to 999"
+        )
     feature_columns = list(base_feature_columns)
     for column in neighbor_columns:
         for offset in NEIGHBOR_OFFSETS:
@@ -145,24 +140,28 @@ def build_feature_matrix(rows, base_feature_columns, neighbor_columns):
     timestamps = []
     is_day_values = []
     radiation_values = []
-
+    night = []
+    previous = None
+    chunk = []
+    boundaries = {int(len(rows) * 0.70), int(len(rows) * 0.85)}
     for index, row in enumerate(rows):
-        current_features = [float(row[column]) for column in base_feature_columns]
-        for column in neighbor_columns:
-            current_value = float(row[column])
-            for offset in NEIGHBOR_OFFSETS:
-                current_features.append(value_at(rows, index + offset, column))
-            if USE_NEIGHBOR_DELTAS:
-                current_features.append(current_value - value_at(rows, index - 1, column))
-                current_features.append(value_at(rows, index + 1, column) - current_value)
-
-        features.append(current_features)
+        timestamp = datetime.fromisoformat(row["timestamp"])
+        if previous is not None and (
+            timestamp - previous != timedelta(minutes=15) or index in boundaries
+        ):
+            features.extend(runtime_matrix(chunk, feature_columns))
+            chunk = []
+        chunk.append(row)
+        previous = timestamp
+        night.append(is_night_interval(float(row["solar_elevation_deg"])))
         targets.append(float(row[TARGET_COLUMN]))
         timestamps.append(row["timestamp"])
         is_day_values.append(float(row.get("forecast_is_day", 0.0)))
         radiation_values.append(float(row.get("forecast_shortwave_radiation", 0.0)))
 
+    features.extend(runtime_matrix(chunk, feature_columns))
     return {
+        "night": night,
         "features": features,
         "target": targets,
         "timestamps": timestamps,
@@ -194,6 +193,12 @@ def split_dataset(data):
 
 
 def create_model():
+    from xgboost import XGBRegressor
+
+    if XGB_OBJECTIVE != "reg:squarederror":
+        raise ValueError("Only reg:squarederror is supported by Home Assistant")
+    if not 0 <= SAFE_PREDICTION_FACTOR <= 1:
+        raise ValueError("SAFE_PREDICTION_FACTOR must be in [0,1]")
     return XGBRegressor(
         objective=XGB_OBJECTIVE,
         **MODEL_PARAMS,
@@ -204,16 +209,15 @@ def create_model():
 
 def predict_split(model, split_data):
     return [
-        max(0.0, prediction)
-        for prediction in model.predict(split_data["features"])
+        0.0 if is_night else max(0.0, float(prediction))
+        for prediction, is_night in zip(
+            model.predict(split_data["features"]), split_data["night"], strict=True
+        )
     ]
 
 
 def safe_predictions(predictions):
-    return [
-        max(0.0, prediction * SAFE_PREDICTION_FACTOR)
-        for prediction in predictions
-    ]
+    return [max(0.0, prediction * SAFE_PREDICTION_FACTOR) for prediction in predictions]
 
 
 def metric_values(target, predictions, mask=None):
@@ -256,10 +260,7 @@ def evaluate_split(split_data, predictions):
         is_day > 0 or radiation > 50
         for is_day, radiation in zip(split_data["is_day"], split_data["radiation"])
     ]
-    active_mask = [
-        actual > ACTIVE_PV_THRESHOLD_W
-        for actual in split_data["target"]
-    ]
+    active_mask = [actual > ACTIVE_PV_THRESHOLD_W for actual in split_data["target"]]
     return {
         "all": metric_values(split_data["target"], predictions),
         "daylight": metric_values(split_data["target"], predictions, daylight_mask),
@@ -288,20 +289,22 @@ def save_test_predictions(split_data, predictions, safe_values):
     predictions_path = DIAGNOSTICS_DIR / "test_predictions.csv"
     with predictions_path.open("w", encoding="utf-8", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow([
-            "timestamp",
-            "actual_w",
-            "predicted_w",
-            "safe_predicted_w",
-            "error_w",
-            "safe_error_w",
-            "over_w",
-            "under_w",
-            "safe_over_w",
-            "safe_under_w",
-            "forecast_shortwave_radiation",
-            "icon_shortwave_radiation",
-        ])
+        writer.writerow(
+            [
+                "timestamp",
+                "actual_w",
+                "predicted_w",
+                "safe_predicted_w",
+                "error_w",
+                "safe_error_w",
+                "over_w",
+                "under_w",
+                "safe_over_w",
+                "safe_under_w",
+                "forecast_shortwave_radiation",
+                "icon_shortwave_radiation",
+            ]
+        )
         feature_columns = split_data["feature_columns"]
         icon_radiation_index = (
             feature_columns.index("icon_shortwave_radiation")
@@ -322,26 +325,32 @@ def save_test_predictions(split_data, predictions, safe_values):
         ):
             error = prediction - actual
             safe_error = safe_prediction - actual
-            writer.writerow([
-                timestamp,
-                actual,
-                prediction,
-                safe_prediction,
-                error,
-                safe_error,
-                max(0.0, error),
-                max(0.0, -error),
-                max(0.0, safe_error),
-                max(0.0, -safe_error),
-                features[forecast_radiation_index] if forecast_radiation_index is not None else "",
-                features[icon_radiation_index] if icon_radiation_index is not None else "",
-            ])
+            writer.writerow(
+                [
+                    timestamp,
+                    actual,
+                    prediction,
+                    safe_prediction,
+                    error,
+                    safe_error,
+                    max(0.0, error),
+                    max(0.0, -error),
+                    max(0.0, safe_error),
+                    max(0.0, -safe_error),
+                    features[forecast_radiation_index]
+                    if forecast_radiation_index is not None
+                    else "",
+                    features[icon_radiation_index]
+                    if icon_radiation_index is not None
+                    else "",
+                ]
+            )
     return predictions_path
 
 
-def plot_test_predictions(timestamps, actual_values, predicted_values, safe_values, max_daily_plots=5):
-    if PLOTS_DIR.exists():
-        shutil.rmtree(PLOTS_DIR)
+def plot_test_predictions(
+    timestamps, actual_values, predicted_values, safe_values, max_daily_plots=5
+):
     PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 
     plot_curve(
@@ -361,9 +370,11 @@ def plot_test_predictions(timestamps, actual_values, predicted_values, safe_valu
         safe_values,
     ):
         date = timestamp.split(" ", 1)[0]
-        rows_by_date.setdefault(date, []).append((timestamp, actual, predicted, safe_prediction))
+        rows_by_date.setdefault(date, []).append(
+            (timestamp, actual, predicted, safe_prediction)
+        )
 
-    selected_dates = random.sample(
+    selected_dates = random.Random(XGB_RANDOM_STATE).sample(
         sorted(rows_by_date),
         k=min(max_daily_plots, len(rows_by_date)),
     )
@@ -380,8 +391,15 @@ def plot_test_predictions(timestamps, actual_values, predicted_values, safe_valu
         )
 
 
-def plot_curve(timestamps, actual_values, predicted_values, safe_values, output_path, title):
-    times = [datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S") for timestamp in timestamps]
+def plot_curve(
+    timestamps, actual_values, predicted_values, safe_values, output_path, title
+):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from matplotlib import pyplot as plt
+
+    times = [datetime.fromisoformat(timestamp) for timestamp in timestamps]
     plt.figure(figsize=(14, 6), facecolor="white")
     plt.plot(times, actual_values, label="Ist", linewidth=1.8)
     plt.plot(times, predicted_values, label="Prognose", linewidth=1.8)
@@ -396,31 +414,44 @@ def plot_curve(timestamps, actual_values, predicted_values, safe_values, output_
     plt.close()
 
 
-def save_model_artifacts(model, feature_columns, metrics, observed_peak_w):
+def save_model_artifacts(
+    model, feature_columns, metrics, observed_peak_w, schema_version, sample
+):
+    """Smoke-test a staged export against CPU XGBoost before replacing artifacts."""
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     model_path = MODEL_DIR / "model.json"
     features_path = MODEL_DIR / "features.json"
     metrics_path = MODEL_DIR / "metrics.json"
 
-    model.save_model(model_path)
-    with features_path.open("w", encoding="utf-8") as file:
-        json.dump(
-            {
-                "feature_columns": feature_columns,
-                "target_column": TARGET_COLUMN,
-                "use_neighbor_features": USE_NEIGHBOR_FEATURES,
-                "use_neighbor_deltas": USE_NEIGHBOR_DELTAS,
-                "neighbor_offsets": NEIGHBOR_OFFSETS,
-                "neighbor_base_columns": NEIGHBOR_BASE_COLUMNS,
-                "safe_prediction_factor": SAFE_PREDICTION_FACTOR,
-                "model_objective": XGB_OBJECTIVE,
-                "observed_peak_w": observed_peak_w,
-            },
-            file,
-            indent=2,
+    metadata = {
+        "feature_schema_version": schema_version,
+        "feature_columns": feature_columns,
+        "target_column": TARGET_COLUMN,
+        "use_neighbor_features": USE_NEIGHBOR_FEATURES,
+        "use_neighbor_deltas": USE_NEIGHBOR_DELTAS,
+        "neighbor_offsets": NEIGHBOR_OFFSETS,
+        "neighbor_base_columns": NEIGHBOR_BASE_COLUMNS,
+        "safe_prediction_factor": SAFE_PREDICTION_FACTOR,
+        "model_objective": XGB_OBJECTIVE,
+        "observed_peak_w": observed_peak_w,
+    }
+    with TemporaryDirectory(dir=MODEL_DIR) as staging:
+        staged = Path(staging)
+        model.save_model(staged / "model.json")
+        metadata["model_sha256"] = model_checksum(staged / "model.json")
+        (staged / "features.json").write_text(
+            json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
         )
-        file.write("\n")
-
+        validate_model(staged)
+        native = model.predict(sample)
+        portable = get_model(staging).predict(sample)
+        if any(
+            not math.isclose(max(0.0, float(a)), b, rel_tol=1e-5, abs_tol=0.1)
+            for a, b in zip(native, portable, strict=True)
+        ):
+            raise ValueError("Export does not match the reference predictor")
+        (staged / "model.json").replace(model_path)
+        (staged / "features.json").replace(features_path)
     with metrics_path.open("w", encoding="utf-8") as file:
         json.dump(
             {
@@ -439,10 +470,7 @@ def save_model_artifacts(model, feature_columns, metrics, observed_peak_w):
 
 def json_safe(value):
     if isinstance(value, dict):
-        return {
-            key: json_safe(item)
-            for key, item in value.items()
-        }
+        return {key: json_safe(item) for key, item in value.items()}
     if isinstance(value, list):
         return [json_safe(item) for item in value]
     if hasattr(value, "item"):
@@ -452,9 +480,18 @@ def json_safe(value):
 
 def main():
     rows, base_feature_columns, neighbor_columns = load_dataset_rows()
+    if len(rows) < 8 or not all("feature_schema_version" in row for row in rows):
+        raise ValueError("Rebuild the dataset and provide at least 8 valid intervals")
+    versions = {int(row["feature_schema_version"]) for row in rows}
+    peaks = {float(row["pv_observed_peak_w"]) for row in rows}
+    if len(versions) != 1 or len(peaks) != 1:
+        raise ValueError(
+            "Inconsistent power scale or weather features in training data"
+        )
+    schema_version = versions.pop()
+    observed_peak_w = peaks.pop()
     data = build_feature_matrix(rows, base_feature_columns, neighbor_columns)
     splits = split_dataset(data)
-    observed_peak_w = max(float(row[TARGET_COLUMN]) for row in rows)
 
     print(f"Basisfeatures: {len(base_feature_columns)}")
     print(f"Nachbarfeatures aktiv: {USE_NEIGHBOR_FEATURES}")
@@ -509,8 +546,13 @@ def main():
         if SAVE_FEATURE_IMPORTANCE
         else None
     )
-    predictions_path = save_test_predictions(splits["test"], test_predictions, test_safe_predictions)
-    model_path = save_model_artifacts(model, data["feature_columns"], metrics, observed_peak_w)
+    predictions_path = save_test_predictions(
+        splits["test"], test_predictions, test_safe_predictions
+    )
+    sample = data["features"][:: max(1, len(rows) // 32)]
+    model_path = save_model_artifacts(
+        model, data["feature_columns"], metrics, observed_peak_w, schema_version, sample
+    )
     print(f"Modell gespeichert: {model_path}")
     print(f"Plots gespeichert: {PLOTS_DIR}")
     if importance_path:

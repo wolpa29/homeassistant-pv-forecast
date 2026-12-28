@@ -1,0 +1,6 @@
+homeassistant==2026.12.3
+pytest==9.2.0
+ruff==0.17.8
+xgboost-cpu==3.5.0
+scikit-learn==1.10.0
+matplotlib==3.11.2

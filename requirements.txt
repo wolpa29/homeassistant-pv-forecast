@@ -1,1 +1,2 @@
-# No external runtime requirements are needed for the local smoke test.
+# The integration uses Home Assistant Core and Python's standard library.
+# Install requirements-test.txt for the tests or tools/requirements.txt for training.

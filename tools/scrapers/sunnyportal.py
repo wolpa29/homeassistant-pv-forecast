@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 SunnyPortal CSV Scraper - Manual Mode
 Exportiert tägliche Energiebilanz-Daten fuer den Bereich aus config/settings.py.
@@ -8,26 +7,30 @@ des Input-Values reicht nicht, weil SunnyPortal den Chart-Zustand clientseitig
 für den Download hält.
 """
 
-from playwright.sync_api import sync_playwright
+import csv
+import hashlib
 import os
 import sys
-from datetime import datetime, timedelta, timezone
-import hashlib
-from pathlib import Path
 import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import sync_playwright
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from config.settings import DATA_DIR as CONFIG_DATA_DIR
 from config.settings import (
-    DATA_DIR as CONFIG_DATA_DIR,
     END_DATE,
     START_DATE,
-    SUNNYPORTAL_RAW_DIR as CONFIG_SUNNYPORTAL_RAW_DIR,
     SUNNYPORTAL_EMAIL,
     SUNNYPORTAL_LOGIN_URL,
     SUNNYPORTAL_PASSWORD,
 )
+from config.settings import SUNNYPORTAL_RAW_DIR as CONFIG_SUNNYPORTAL_RAW_DIR
+from pv_measurements import power_column
 
 EMAIL = SUNNYPORTAL_EMAIL
 PASSWORD = SUNNYPORTAL_PASSWORD
@@ -60,6 +63,7 @@ SESSION_CHECK_TIMEOUT_MS = 5000
 
 class TeeStream:
     """Schreibt Terminalausgaben gleichzeitig in eine Logdatei."""
+
     def __init__(self, *streams):
         self.streams = streams
 
@@ -82,8 +86,10 @@ def setup_run_log():
     log_dir = os.path.join(BASE_DATA_DIR, "export_logs")
     os.makedirs(log_dir, exist_ok=True)
 
-    log_path = os.path.join(log_dir, f"export_{run_started_at.strftime('%Y_%m_%d_%H_%M_%S')}.log")
-    LOG_FILE_HANDLE = open(log_path, "a", encoding="utf-8")
+    log_path = os.path.join(
+        log_dir, f"export_{run_started_at.strftime('%Y_%m_%d_%H_%M_%S')}.log"
+    )
+    LOG_FILE_HANDLE = open(log_path, "a", encoding="utf-8")  # noqa: SIM115 - closed in close_run_log
     sys.stdout = TeeStream(ORIGINAL_STDOUT, LOG_FILE_HANDLE)
     sys.stderr = TeeStream(ORIGINAL_STDERR, LOG_FILE_HANDLE)
 
@@ -119,9 +125,7 @@ def iter_dates(start_date, end_date):
 def energy_csv_paths():
     """Liefert nur finale SunnyPortal-Tages-CSVs aus dem Rohdatenordner."""
     return [
-        path
-        for path in Path(DATA_DIR).glob("Energy_Balance_*.csv")
-        if path.is_file()
+        path for path in Path(DATA_DIR).glob("Energy_Balance_*.csv") if path.is_file()
     ]
 
 
@@ -144,7 +148,9 @@ def quarantine_file(path, reason):
 
     timestamp = datetime.now().strftime("%Y_%m_%d_%H_%M_%S")
     safe_reason = "".join(ch if ch.isalnum() else "_" for ch in reason)[:60]
-    target = os.path.join(quarantine_dir, f"{timestamp}_{safe_reason}_{os.path.basename(path)}")
+    target = os.path.join(
+        quarantine_dir, f"{timestamp}_{safe_reason}_{os.path.basename(path)}"
+    )
     os.replace(path, target)
     print(f"  Auffällige Datei verschoben: {target}")
 
@@ -176,13 +182,13 @@ def validate_energy_csv_file(path, expected_filename):
     if len(lines) > MAX_EXPECTED_CSV_ROWS + 1:
         return False, f"Ungewöhnlich viele CSV-Zeilen: {len(lines) - 1}"
 
-    header = lines[0]
-    if "PV power generation" not in header or "Total consumption" not in header:
-        return False, "CSV-Header sieht nicht nach Energy Balance aus"
-
-    first_data_row = lines[1].split(";")
-    if len(first_data_row) < 9:
-        return False, "CSV-Datenzeile hat zu wenige Spalten"
+    header, first_data_row = csv.reader(lines[:2], delimiter=";")
+    try:
+        index, _ = power_column(header)
+    except ValueError as err:
+        return False, str(err)
+    if len(first_data_row) <= index:
+        return False, "CSV-Datenzeile enthält keine PV-Leistung"
 
     current_hash = hashlib.sha256(raw).hexdigest()
     for existing_path in energy_csv_paths():
@@ -225,14 +231,14 @@ def close_cookie_consent(page):
     selectors = [
         'button:has-text("Accept all")',
         '[role="button"]:has-text("Accept all")',
-        'text=Accept all',
+        "text=Accept all",
         'button:has-text("Accept")',
-        'text=Accept',
+        "text=Accept",
         'button:has-text("Alle akzeptieren")',
-        'text=Alle akzeptieren',
+        "text=Alle akzeptieren",
         'button:has-text("Zustimmen")',
-        'text=Zustimmen',
-        'button#cmpboxbtnyes'
+        "text=Zustimmen",
+        "button#cmpboxbtnyes",
     ]
 
     deadline = time.monotonic() + COOKIE_CONSENT_TIMEOUT_SECONDS
@@ -248,8 +254,8 @@ def close_cookie_consent(page):
                         hide_cookie_overlay(page)
                         print("Cookie-Consent akzeptiert.")
                         return True
-                except:
-                    pass
+                except PlaywrightError:
+                    continue
         page.wait_for_timeout(500)
 
     hide_cookie_overlay(page)
@@ -338,7 +344,7 @@ def chart_has_error(page):
     try:
         body_text = page.locator("body").inner_text(timeout=DATEPICKER_TIMEOUT_MS)
         return CHART_ERROR_TEXT in body_text
-    except:
+    except PlaywrightError:
         return True
 
 
@@ -355,7 +361,7 @@ def is_logged_in(page):
     """Prüft ohne lange Wartezeit, ob SunnyPortal noch eine aktive Session hat."""
     try:
         return page.locator('span[id*="lblUserName"]').count() > 0
-    except:
+    except PlaywrightError:
         return False
 
 
@@ -364,10 +370,10 @@ def is_login_screen(page):
     try:
         return (
             page.locator('a[id*="SmaIdLoginButton"]').count() > 0
-            or page.locator('input#username').count() > 0
-            or page.locator('input#password').count() > 0
+            or page.locator("input#username").count() > 0
+            or page.locator("input#password").count() > 0
         )
-    except:
+    except PlaywrightError:
         return False
 
 
@@ -387,11 +393,10 @@ def login(page):
     close_cookie_consent(page)
 
     if page.locator('span[id*="lblUserName"]').count() > 0:
-        username = page.locator('span[id*="lblUserName"]').inner_text()
-        print(f"Already logged in as: {username}")
+        print("Bereits angemeldet.")
         return True
 
-    if page.locator('input#username').count() == 0:
+    if page.locator("input#username").count() == 0:
         print("Klicke auf SMA ID Login Button...")
         login_button = page.locator('a[id*="SmaIdLoginButton"]').first
         if login_button.count() == 0:
@@ -403,7 +408,7 @@ def login(page):
 
     close_cookie_consent(page)
 
-    email_field = page.locator('input#username')
+    email_field = page.locator("input#username")
     if email_field.count() > 0:
         email_field.fill(EMAIL)
         print("Email eingegeben.")
@@ -411,7 +416,7 @@ def login(page):
         print("Email-Feld nicht gefunden.")
         return False
 
-    password_field = page.locator('input#password')
+    password_field = page.locator("input#password")
     if password_field.count() > 0:
         password_field.fill(PASSWORD)
         password_field.press("Enter")
@@ -424,8 +429,7 @@ def login(page):
 
     # Prüfe ob Login erfolgreich
     if page.locator('span[id*="lblUserName"]').count() > 0:
-        username = page.locator('span[id*="lblUserName"]').inner_text()
-        print(f"Login erfolgreich als: {username}")
+        print("Anmeldung erfolgreich.")
         return True
 
     print("Login fehlgeschlagen!")
@@ -469,37 +473,50 @@ def select_day_in_datepicker(page, date):
     print(f"Öffne Datepicker für {date.strftime('%d.%m.%Y')}...")
     date_input = page.locator('input[id*="ChartDatePicker_PC_DatePickerFrom"]').first
     date_input.wait_for(state="visible", timeout=DATEPICKER_TIMEOUT_MS)
-    expected_anchor_time = int(datetime(date.year, date.month, date.day, tzinfo=timezone.utc).timestamp())
+    expected_anchor_time = int(
+        datetime(date.year, date.month, date.day, tzinfo=UTC).timestamp()
+    )
 
     hide_blocking_overlays(page)
     date_input.scroll_into_view_if_needed()
     date_input.click(force=True)
-    page.wait_for_selector("#ui-datepicker-div", state="visible", timeout=DATEPICKER_TIMEOUT_MS)
+    page.wait_for_selector(
+        "#ui-datepicker-div", state="visible", timeout=DATEPICKER_TIMEOUT_MS
+    )
     hide_blocking_overlays(page)
     page.wait_for_timeout(LOAD_SETTLE_MS)
 
-    page.locator("#ui-datepicker-div select.ui-datepicker-year").select_option(str(date.year))
-    page.locator("#ui-datepicker-div select.ui-datepicker-month").select_option(str(date.month - 1))
-    print("Datum wird im Kalender ausgewählt; warte auf Chart- und Legenden-Requests...")
-    with page.expect_response(
-        lambda response: (
-            "PortalChartsAPI.aspx" in response.url
-            and "id=mainChart" in response.url
-            and "xf=" in response.url
-            and "xt=" in response.url
-        ),
-        timeout=CHART_RESPONSE_TIMEOUT_MS,
-    ):
-        with page.expect_response(
+    page.locator("#ui-datepicker-div select.ui-datepicker-year").select_option(
+        str(date.year)
+    )
+    page.locator("#ui-datepicker-div select.ui-datepicker-month").select_option(
+        str(date.month - 1)
+    )
+    print(
+        "Datum wird im Kalender ausgewählt; warte auf Chart- und Legenden-Requests..."
+    )
+    with (
+        page.expect_response(
             lambda response: (
-                "GetLegendWithValues" in response.url
-                and f'"anchorTime":{expected_anchor_time}' in (response.request.post_data or "")
+                "PortalChartsAPI.aspx" in response.url
+                and "id=mainChart" in response.url
+                and "xf=" in response.url
+                and "xt=" in response.url
             ),
             timeout=CHART_RESPONSE_TIMEOUT_MS,
-        ):
-            page.locator(
-                f'#ui-datepicker-div td:not(.ui-datepicker-other-month) a:text-is("{date.day}")'
-            ).click()
+        ),
+        page.expect_response(
+            lambda response: (
+                "GetLegendWithValues" in response.url
+                and f'"anchorTime":{expected_anchor_time}'
+                in (response.request.post_data or "")
+            ),
+            timeout=CHART_RESPONSE_TIMEOUT_MS,
+        ),
+    ):
+        page.locator(
+            f'#ui-datepicker-div td:not(.ui-datepicker-other-month) a:text-is("{date.day}")'
+        ).click()
     print("SunnyPortal hat Chart- und Legenden-Daten für das Datum geliefert.")
 
     expected = date.strftime("%m/%d/%Y")
@@ -536,13 +553,15 @@ def open_energy_balance_page(page):
     date_input = page.locator('input[id*="ChartDatePicker_PC_DatePickerFrom"]').first
     try:
         date_input.wait_for(state="visible", timeout=DATEPICKER_TIMEOUT_MS)
-    except Exception:
+    except PlaywrightError:
         if is_login_screen(page) or not is_logged_in(page):
             print("Session lief während der Navigation ab - erneuter Login...")
             if not login(page):
                 raise RuntimeError("Re-Login fehlgeschlagen")
             if not navigate_to_energy_balance(page):
-                raise RuntimeError("Energy-Balance Navigation nach Re-Login nicht gefunden")
+                raise RuntimeError(
+                    "Energy-Balance Navigation nach Re-Login nicht gefunden"
+                )
             date_input.wait_for(state="visible", timeout=DATEPICKER_TIMEOUT_MS)
         else:
             raise
@@ -557,7 +576,6 @@ def export_day(page, date) -> bool:
     Chart-Zustand vor dem Download aktualisiert.
     """
     import re
-    from urllib.parse import urljoin
 
     date_str = date.strftime("%m/%d/%Y")
     expected_filename = expected_download_filename(date)
@@ -565,9 +583,13 @@ def export_day(page, date) -> bool:
 
     # Prüfe ob die Original-Datei für dieses Datum bereits existiert.
     if os.path.exists(expected_filepath):
-        is_valid, validation_message = validate_energy_csv_file(expected_filepath, expected_filename)
+        is_valid, validation_message = validate_energy_csv_file(
+            expected_filepath, expected_filename
+        )
         if is_valid:
-            print(f"  Datei existiert bereits und ist plausibel - überspringe: {expected_filepath}")
+            print(
+                f"  Datei existiert bereits und ist plausibel - überspringe: {expected_filepath}"
+            )
             return True
 
         print(f"  Vorhandene Datei ist auffällig: {validation_message}")
@@ -585,30 +607,31 @@ def export_day(page, date) -> bool:
             validate_chart_for_download(page)
 
             # Hole den Download Button per JavaScript und klicke ihn
-            download_button = page.locator('input[id*="ChartMenu_DownloadButton_ImageButton"]')
+            download_button = page.locator(
+                'input[id*="ChartMenu_DownloadButton_ImageButton"]'
+            )
             if download_button.count() == 0:
                 raise RuntimeError("Download-Button nicht gefunden")
 
             btn = download_button.first
-            onclick_code = btn.get_attribute('onclick')
-            if not onclick_code or 'window.location' not in onclick_code:
+            onclick_code = btn.get_attribute("onclick")
+            if not onclick_code or "window.location" not in onclick_code:
                 raise RuntimeError("Download-Button hat keine erwartete Download-URL")
 
             match = re.search(r"window\.location\s*=\s*'([^']+)", onclick_code)
             if not match:
-                raise RuntimeError("Download-URL konnte nicht aus onclick gelesen werden")
-
-            relative_url = match.group(1)
-            full_url = urljoin(page.url, relative_url)
-
-            print(f"  Download URL: {full_url}")
+                raise RuntimeError(
+                    "Download-URL konnte nicht aus onclick gelesen werden"
+                )
 
             # Direkt vor dem Download nochmal prüfen, damit Fehlerzustände wie
             # "The diagram could not be completely created" nicht gespeichert werden.
             validate_chart_for_download(page)
 
             # Klicke den Button per JavaScript (auch wenn visible=False)
-            with page.expect_download(timeout=CHART_RESPONSE_TIMEOUT_MS) as download_info:
+            with page.expect_download(
+                timeout=CHART_RESPONSE_TIMEOUT_MS
+            ) as download_info:
                 btn.evaluate("el => el.click()")
 
             download = download_info.value
@@ -623,12 +646,18 @@ def export_day(page, date) -> bool:
             print(f"  Download filename: {downloaded_filename}")
 
             if downloaded_filename != expected_filename:
-                print(f"  WARNUNG: Erwartet war {expected_filename}, Portal liefert {downloaded_filename}")
+                raise RuntimeError(
+                    f"Unerwartete Datei, erwartet wurde {expected_filename}"
+                )
 
             if os.path.exists(filepath):
-                is_valid, validation_message = validate_energy_csv_file(filepath, expected_filename)
+                is_valid, validation_message = validate_energy_csv_file(
+                    filepath, expected_filename
+                )
                 if is_valid:
-                    print(f"  Datei existiert bereits und ist plausibel - nicht überschrieben: {filepath}")
+                    print(
+                        f"  Datei existiert bereits und ist plausibel - nicht überschrieben: {filepath}"
+                    )
                     return downloaded_filename == expected_filename
                 print(f"  Bestehende Zieldatei ist auffällig: {validation_message}")
                 quarantine_file(filepath, validation_message)
@@ -639,26 +668,34 @@ def export_day(page, date) -> bool:
 
             validation_tmp_path = os.path.join(tmp_dir, downloaded_filename)
             os.replace(tmp_filepath, validation_tmp_path)
-            is_valid, validation_message = validate_energy_csv_file(validation_tmp_path, expected_filename)
+            is_valid, validation_message = validate_energy_csv_file(
+                validation_tmp_path, expected_filename
+            )
             if not is_valid:
                 print(f"  Download verworfen: {validation_message}")
                 quarantine_file(validation_tmp_path, validation_message)
-                raise RuntimeError(f"Download-Validierung fehlgeschlagen: {validation_message}")
+                raise RuntimeError(
+                    f"Download-Validierung fehlgeschlagen: {validation_message}"
+                )
 
             os.replace(validation_tmp_path, filepath)
             print(f"  Datei gespeichert: {filepath}")
             return True
 
-        except Exception as e:
+        except (PlaywrightError, OSError, RuntimeError) as e:
             print(f"  -> Fehler beim Export von {date_str} (Versuch {attempt}): {e}")
             if attempt < MAX_EXPORT_ATTEMPTS:
-                print("  Seite wird neu geladen, Session geprüft und der Tag wird erneut versucht...")
+                print(
+                    "  Seite wird neu geladen, Session geprüft und der Tag wird erneut versucht..."
+                )
                 page.wait_for_timeout(RETRY_SETTLE_MS)
                 try:
-                    page.reload(wait_until="networkidle", timeout=CHART_RESPONSE_TIMEOUT_MS)
+                    page.reload(
+                        wait_until="networkidle", timeout=CHART_RESPONSE_TIMEOUT_MS
+                    )
                     if not ensure_logged_in(page):
                         print("  Re-Login nach Reload fehlgeschlagen.")
-                except Exception as reload_error:
+                except (PlaywrightError, RuntimeError) as reload_error:
                     print(f"  Reload-Fehler ignoriert: {reload_error}")
                 page.wait_for_timeout(RETRY_SETTLE_MS)
 
@@ -693,12 +730,14 @@ def summarize_downloads(start_date, end_date):
         if size == 0:
             empty.append(filename)
 
-        records.append({
-            "date": date,
-            "filename": filename,
-            "size": size,
-            "sha256": digest,
-        })
+        records.append(
+            {
+                "date": date,
+                "filename": filename,
+                "size": size,
+                "sha256": digest,
+            }
+        )
 
     by_hash = {}
     for record in records:
@@ -764,7 +803,7 @@ def summarize_downloads(start_date, end_date):
     return is_ok
 
 
-def export_range(start_date, end_date):
+def export_range(start_date, end_date) -> bool:
     """Exportiert alle Tage im Bereich"""
     setup_run_log()
 
@@ -778,10 +817,10 @@ def export_range(start_date, end_date):
             )
             page = context.new_page()
 
-            print(f"Login...")
+            print("Login...")
             if not login(page):
                 print("\nLogin fehlgeschlagen - beende Script")
-                return
+                return False
 
             preflight_validate_existing_downloads(start_date, end_date)
 
@@ -793,7 +832,9 @@ def export_range(start_date, end_date):
 
             for current_date in iter_dates(start_date, end_date):
                 date_str = current_date.strftime("%d.%m.%Y")
-                print(f"\n=== Verarbeite {date_str} ({successful + failed + 1}/{total_days}) ===")
+                print(
+                    f"\n=== Verarbeite {date_str} ({successful + failed + 1}/{total_days}) ==="
+                )
 
                 if export_day(page, current_date):
                     successful += 1
@@ -802,7 +843,9 @@ def export_range(start_date, end_date):
 
                 # Status ausgeben alle 50 Tage
                 if (successful + failed) % 50 == 0:
-                    print(f"\n--- Fortschritt: {successful + failed}/{total_days} ({successful} erfolgreich, {failed} fehlgeschlagen) ---\n")
+                    print(
+                        f"\n--- Fortschritt: {successful + failed}/{total_days} ({successful} erfolgreich, {failed} fehlgeschlagen) ---\n"
+                    )
 
                 page.wait_for_timeout(BETWEEN_DAYS_SETTLE_MS)
 
@@ -812,27 +855,7 @@ def export_range(start_date, end_date):
             print(f"Fehlgeschlagen: {failed}")
             print("=" * 60)
 
-            summarize_downloads(start_date, end_date)
-
-            try:
-                from ml.build_dataset import build_dataset
-                from config.settings import (
-                    ML_DATASET_OUTPUT,
-                    WEATHER_FORECAST_OUTPUT,
-                    WEATHER_SECONDARY_FORECAST_OUTPUT,
-                )
-
-                print("\nErstelle ML-Datensatz aus PV- und Forecast-Daten...")
-                build_dataset(
-                    Path(DATA_DIR),
-                    WEATHER_FORECAST_OUTPUT,
-                    WEATHER_SECONDARY_FORECAST_OUTPUT,
-                    ML_DATASET_OUTPUT,
-                    start_date,
-                    end_date,
-                )
-            except Exception as exc:
-                print(f"\nML-Datensatz konnte nicht erstellt werden: {exc}")
+            return summarize_downloads(start_date, end_date) and failed == 0
 
         finally:
             if browser:
@@ -844,5 +867,8 @@ if __name__ == "__main__":
     start = START_DATE
     end = END_DATE
 
-    print(f"Exportiere Daten von {start.strftime('%d.%m.%Y')} bis {end.strftime('%d.%m.%Y')}")
-    export_range(start, end)
+    print(
+        f"Exportiere Daten von {start.strftime('%d.%m.%Y')} bis {end.strftime('%d.%m.%Y')}"
+    )
+    if not export_range(start, end):
+        raise SystemExit(1)

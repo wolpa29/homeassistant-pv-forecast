@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import math
+import re
+from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
-try:
-    from .physical_model import clamp, solar_position
-except ImportError:
-    from physical_model import clamp, solar_position
+from .physical_model import clamp, solar_position
+from .weather import WEATHER_15_MIN_VARIABLES
 
 MAX_CLEAR_SKY_INDEX = 2.0
 MAX_CLEAR_SKY_POWER_FACTOR = 1.15
@@ -46,9 +46,14 @@ def time_features(timestamp: datetime) -> dict[str, Any]:
     }
 
 
-def prefix_weather_row(row: dict[str, float], prefix: str) -> dict[str, float]:
+def prefix_weather_row(
+    row: dict[str, float], prefix: str, *, missing: float = 0.0
+) -> dict[str, float]:
     """Prefix raw Open-Meteo variables with forecast or icon."""
-    return {f"{prefix}_{column}": safe_float(value) for column, value in row.items()}
+    return {
+        f"{prefix}_{column}": safe_float(row.get(column), missing)
+        for column in WEATHER_15_MIN_VARIABLES
+    }
 
 
 def physical_features(
@@ -69,7 +74,9 @@ def physical_features(
     features.update(
         {
             "forecast_clear_sky_index": (
-                clamp(forecast_shortwave / clear_sky_horizontal, 0.0, MAX_CLEAR_SKY_INDEX)
+                clamp(
+                    forecast_shortwave / clear_sky_horizontal, 0.0, MAX_CLEAR_SKY_INDEX
+                )
                 if clear_sky_horizontal > 1
                 else 0.0
             ),
@@ -106,6 +113,7 @@ def build_feature_rows(
     timezone: str,
     panel_azimuth_deg: float,
     panel_tilt_deg: float,
+    missing: float = 0.0,
 ) -> list[dict[str, Any]]:
     """Build base feature rows from primary and secondary forecast data."""
     timestamps = sorted(set(primary_weather) & set(secondary_weather))
@@ -113,11 +121,21 @@ def build_feature_rows(
         raise ValueError("No common timestamps in Open-Meteo forecasts")
 
     rows: list[dict[str, Any]] = []
+    zone = ZoneInfo(timezone)
     for timestamp in timestamps:
-        forecast_row = prefix_weather_row(primary_weather[timestamp], "forecast")
-        icon_row = prefix_weather_row(secondary_weather[timestamp], "icon")
+        local = (
+            timestamp.astimezone(zone)
+            if timestamp.tzinfo
+            else timestamp.replace(tzinfo=zone)
+        )
+        forecast_row = prefix_weather_row(
+            primary_weather[timestamp], "forecast", missing=missing
+        )
+        icon_row = prefix_weather_row(
+            secondary_weather[timestamp], "icon", missing=missing
+        )
         solar_features = solar_position(
-            timestamp,
+            local,
             latitude,
             longitude,
             timezone,
@@ -126,7 +144,8 @@ def build_feature_rows(
         )
         rows.append(
             {
-                **time_features(timestamp),
+                **time_features(local),
+                "_timestamp": local.astimezone(UTC),
                 **physical_features(
                     solar_features,
                     forecast_row,
@@ -153,23 +172,16 @@ def feature_value(rows: list[dict[str, Any]], index: int, feature_name: str) -> 
     if feature_name in row:
         return safe_float(row[feature_name])
 
-    for suffix, offset in (
-        ("_delta_prev_1", None),
-        ("_delta_next_1", None),
-        ("_prev_4", -4),
-        ("_prev_2", -2),
-        ("_prev_1", -1),
-        ("_next_4", 4),
-        ("_next_2", 2),
-        ("_next_1", 1),
+    if match := re.fullmatch(
+        r"(.+?)_(delta_)?(prev|next)_([1-9]\d{0,2})", feature_name
     ):
-        if feature_name.endswith(suffix):
-            base_column = feature_name[: -len(suffix)]
-            if suffix == "_delta_prev_1":
-                return value_at(rows, index, base_column) - value_at(rows, index - 1, base_column)
-            if suffix == "_delta_next_1":
-                return value_at(rows, index + 1, base_column) - value_at(rows, index, base_column)
-            return value_at(rows, index + offset, base_column)
+        column, delta, direction, count = match.groups()
+        offset = int(count) * (-1 if direction == "prev" else 1)
+        neighbor = value_at(rows, index + offset, column)
+        if not delta:
+            return neighbor
+        current = value_at(rows, index, column)
+        return current - neighbor if offset < 0 else neighbor - current
 
     raise KeyError(f"Feature missing in forecast data: {feature_name}")
 

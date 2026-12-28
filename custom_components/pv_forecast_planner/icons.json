@@ -1,0 +1,41 @@
+{
+  "entity": {
+    "sensor": {
+      "forecast_power": {
+        "default": "mdi:solar-power"
+      },
+      "safe_forecast_power": {
+        "default": "mdi:shield-sun-outline"
+      },
+      "peak_power": {
+        "default": "mdi:chart-bell-curve"
+      },
+      "energy_today_remaining": {
+        "default": "mdi:weather-sunset-down"
+      },
+      "energy_tomorrow": {
+        "default": "mdi:weather-sunset-up"
+      },
+      "energy_next_24h": {
+        "default": "mdi:hours-24"
+      },
+      "peak_time": {
+        "default": "mdi:clock-time-four-outline"
+      },
+      "forecast_status": {
+        "default": "mdi:weather-partly-cloudy"
+      },
+      "last_forecast": {
+        "default": "mdi:update"
+      }
+    }
+  },
+  "services": {
+    "update_forecast": {
+      "service": "mdi:refresh"
+    },
+    "get_forecast": {
+      "service": "mdi:chart-areaspline"
+    }
+  }
+}

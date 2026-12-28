@@ -1,11 +1,6 @@
 update_forecast:
-  name: Update forecast
-  description: Fetch weather data and recalculate the PV forecast now.
-
-update_load_plan:
-  name: Update load plan
-  description: Recalculate the basic load plan from the stored PV forecast and loads.yaml.
-
-run_due_load_events:
-  name: Run due load events
-  description: Execute due load plan events using configured scripts or entity IDs.
+  name: Refresh solar forecast
+  description: Wait for weather and model calculations. A failed request stops the calling automation.
+get_forecast:
+  name: Read solar forecast
+  description: Return the current and conservative power series in watts with UTC interval starts.

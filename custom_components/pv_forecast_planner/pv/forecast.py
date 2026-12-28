@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
-from functools import lru_cache
 import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
+from functools import lru_cache
 from pathlib import Path
-from time import perf_counter
+from threading import Lock
+from time import monotonic
+from zoneinfo import ZoneInfo
 
 from .features import build_feature_matrix, build_feature_rows
-from .model import PvForecastModel
-from .weather import fetch_open_meteo_forecast
+from .model import PvForecastModel, model_fingerprint
+from .physical_model import is_night_interval
+from .weather import (
+    INTERVAL,
+    REQUEST_BUDGET_SECONDS,
+    fetch_open_meteo_forecast,
+    panel_parameters,
+)
 
 INTERVAL_MINUTES = 15
 _LOGGER = logging.getLogger(__name__)
@@ -70,112 +78,96 @@ def create_pv_forecast(
     now: datetime,
 ) -> PvForecastResult:
     """Create a PV forecast from Open-Meteo data and the configured model."""
-    started = perf_counter()
-    current_slot = floor_to_interval(now.replace(tzinfo=None), INTERVAL_MINUTES)
-    _LOGGER.info("Creating PV forecast for current_slot=%s", current_slot)
-    model = get_model(str(Path(config.model_dir)))
-
-    observed_peak_w = model.observed_peak_w
-    if observed_peak_w is None:
-        raise ValueError("features.json does not contain observed_peak_w")
-    _LOGGER.info("Using observed_peak_w=%s from model metadata", observed_peak_w)
-
-    primary_weather = fetch_open_meteo_forecast(
-        latitude=config.latitude,
-        longitude=config.longitude,
-        timezone=config.timezone,
-        forecast_days=config.forecast_days,
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("An aware timestamp is required")
+    if (
+        not 1 <= config.forecast_days <= 7
+        or not -90 <= config.latitude <= 90
+        or not -180 <= config.longitude <= 180
+    ):
+        raise ValueError("Invalid site coordinates or forecast horizon")
+    zone = ZoneInfo(config.timezone)
+    now = now.astimezone(UTC)
+    current_slot = floor_to_interval(now, INTERVAL_MINUTES)
+    end_date = now.astimezone(zone).date() + timedelta(days=config.forecast_days)
+    end = datetime.combine(end_date, time.min, zone).astimezone(UTC)
+    model = get_model(str(config.model_dir))
+    factor = (
+        model.safe_prediction_factor
+        if config.safe_forecast_factor is None
+        else config.safe_forecast_factor
     )
-    secondary_weather = fetch_open_meteo_forecast(
-        latitude=config.latitude,
-        longitude=config.longitude,
-        timezone=config.timezone,
-        forecast_days=config.forecast_days,
-        model=config.secondary_forecast_model,
-    )
+    if not 0 <= factor <= 1:
+        raise ValueError("Forecast factor must be between 0 and 1")
 
+    schema_v2 = model.feature_schema_version == 2
+    panel = panel_parameters(config.panel_azimuth_deg, config.panel_tilt_deg)
+    params = {
+        "latitude": config.latitude,
+        "longitude": config.longitude,
+        "timezone": config.timezone,
+        "forecast_days": config.forecast_days,
+        "now": now,
+        "panel": panel if schema_v2 else None,
+        "deadline": monotonic() + REQUEST_BUDGET_SECONDS,
+    }
+    primary = fetch_open_meteo_forecast(**params)
+    secondary = fetch_open_meteo_forecast(
+        **params, model=config.secondary_forecast_model
+    )
+    available = primary.keys() & secondary.keys()
+    if current_slot not in available:
+        raise ValueError("No complete weather data for the current PV interval")
+    # Keep contiguous history for lagged features. Never bridge missing data
+    # or publish missing irradiance as a real zero.
+    start = current_slot
+    while start - INTERVAL in available:
+        start -= INTERVAL
+    stop = current_slot
+    while stop < end and stop in available:
+        stop += INTERVAL
+    if stop < end:
+        _LOGGER.warning("Weather coverage truncated at %s", stop.isoformat())
     rows = build_feature_rows(
-        primary_weather,
-        secondary_weather,
-        observed_peak_w=observed_peak_w,
+        {t: row for t, row in primary.items() if start <= t < stop},
+        secondary,
+        observed_peak_w=model.observed_peak_w,
         latitude=config.latitude,
         longitude=config.longitude,
         timezone=config.timezone,
         panel_azimuth_deg=config.panel_azimuth_deg,
         panel_tilt_deg=config.panel_tilt_deg,
+        missing=float("nan") if schema_v2 else 0.0,
     )
-    if rows:
-        _LOGGER.info(
-            "Built PV feature rows: rows=%s, first=%s, last=%s",
-            len(rows),
-            rows[0]["_timestamp"],
-            rows[-1]["_timestamp"],
-        )
-    else:
-        _LOGGER.info("Built PV feature rows: rows=0")
-    feature_matrix = build_feature_matrix(rows, model.feature_columns)
-    _LOGGER.info(
-        "Built PV feature matrix: rows=%s, columns=%s",
-        len(feature_matrix),
-        len(model.feature_columns),
-    )
-    predictions = model.predict(feature_matrix)
-    safe_factor = (
-        model.safe_prediction_factor
-        if config.safe_forecast_factor is None
-        else config.safe_forecast_factor
-    )
-    _LOGGER.info("Using safe_forecast_factor=%s", safe_factor)
-    safe_predictions = [prediction * safe_factor for prediction in predictions]
-    if predictions:
-        _LOGGER.info(
-            "PV model predictions created: rows=%s, min_w=%.1f, max_w=%.1f, "
-            "first_w=%.1f, last_w=%.1f",
-            len(predictions),
-            min(predictions),
-            max(predictions),
-            predictions[0],
-            predictions[-1],
-        )
-
+    matrix = build_feature_matrix(rows, model.feature_columns)
+    daylight = [
+        index
+        for index, row in enumerate(rows)
+        if row["_timestamp"] >= current_slot
+        and not is_night_interval(row["solar_elevation_deg"])
+    ]
+    outputs = model.predict([matrix[i] for i in daylight]) if daylight else []
+    powers = dict(zip(daylight, outputs, strict=True))
     points = tuple(
-        PvForecastPoint(row["_timestamp"], prediction, safe_prediction)
-        for row, prediction, safe_prediction in zip(rows, predictions, safe_predictions)
+        PvForecastPoint(
+            row["_timestamp"], powers.get(i, 0.0), powers.get(i, 0.0) * factor
+        )
+        for i, row in enumerate(rows)
         if row["_timestamp"] >= current_slot
     )
-    if not points:
-        raise ValueError("No PV forecast points available for the current slot")
-    _LOGGER.info(
-        "Filtered PV forecast points: rows=%s, first=%s, last=%s",
-        len(points),
-        points[0].timestamp,
-        points[-1].timestamp,
-    )
-
-    current_point = min(
-        points,
-        key=lambda point: abs(point.timestamp - current_slot),
-    )
-
-    result = PvForecastResult(
+    current = points[0]
+    elapsed_hours = (now - current_slot).total_seconds() / 3600
+    return PvForecastResult(
         generated_at=now,
-        current_slot=current_point.timestamp,
-        current_power_w=current_point.pv_power_w,
-        safe_current_power_w=current_point.safe_pv_power_w,
-        total_energy_kwh=sum(point.pv_energy_kwh for point in points),
-        safe_total_energy_kwh=sum(point.safe_pv_energy_kwh for point in points),
+        current_slot=current.timestamp,
+        current_power_w=current.pv_power_w,
+        safe_current_power_w=current.safe_pv_power_w,
+        total_energy_kwh=sum(p.pv_energy_kwh for p in points)
+        - current.pv_power_w * elapsed_hours / 1000,
+        safe_total_energy_kwh=sum(p.safe_pv_energy_kwh for p in points)
+        - current.safe_pv_power_w * elapsed_hours / 1000,
         forecast_points=points,
     )
-    _LOGGER.info(
-        "PV forecast created: current_power_w=%.1f, safe_current_power_w=%.1f, "
-        "total_energy_kwh=%.3f, safe_total_energy_kwh=%.3f, duration_s=%.2f",
-        result.current_power_w,
-        result.safe_current_power_w,
-        result.total_energy_kwh,
-        result.safe_total_energy_kwh,
-        perf_counter() - started,
-    )
-    return result
 
 
 def floor_to_interval(value: datetime, interval_minutes: int) -> datetime:
@@ -184,7 +176,46 @@ def floor_to_interval(value: datetime, interval_minutes: int) -> datetime:
     return value.replace(minute=minute, second=0, microsecond=0)
 
 
-@lru_cache(maxsize=4)
+_MODEL_LOCK = Lock()
+
+
+@lru_cache(maxsize=1)
+def _load_model(model_dir: str, backend: str, fingerprint: str) -> PvForecastModel:
+    """Load one validated model and invalidate on changes to either file."""
+    model = PvForecastModel(model_dir, backend=backend)
+    model.load()
+    # Synthetic feature row checks every column name, including neighbors, offline.
+    instant = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    sample = {instant: {}}
+    rows = build_feature_rows(
+        sample,
+        sample,
+        observed_peak_w=model.observed_peak_w,
+        latitude=0.0,
+        longitude=0.0,
+        timezone="UTC",
+        panel_azimuth_deg=180,
+        panel_tilt_deg=45,
+    )
+    try:
+        matrix = build_feature_matrix(rows, model.feature_columns)
+    except (KeyError, TypeError) as err:
+        raise ValueError(f"Unknown forecast feature: {err}") from err
+    model.predict(matrix)
+    if model_fingerprint(model_dir) != fingerprint:
+        raise ValueError("Model changed during validation")
+    return model
+
+
 def get_model(model_dir: str, backend: str = "python") -> PvForecastModel:
-    """Return a cached model wrapper for a model directory."""
-    return PvForecastModel(model_dir, backend=backend)
+    """Load in a worker thread. A cache miss is serialized across callers."""
+    with _MODEL_LOCK:
+        return _load_model(model_dir, backend, model_fingerprint(model_dir))
+
+
+def validate_model(model_dir: str | Path) -> str:
+    """Check both artifacts before accepting an entry. Call in an executor."""
+    with _MODEL_LOCK:
+        fingerprint = model_fingerprint(model_dir)
+        _load_model(str(model_dir), "python", fingerprint)
+        return fingerprint

@@ -1,11 +1,9 @@
-#!/usr/bin/env python3
 """Baut den ML-Datensatz und trainiert das PV-Prognosemodell."""
 
 import argparse
 import subprocess
 import sys
 from pathlib import Path
-
 
 PROJECT_DIR = Path(__file__).resolve().parent
 
@@ -17,8 +15,14 @@ def run_step(command, title):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Baut Dataset und trainiert das finale Modell.")
-    parser.add_argument("--skip-dataset", action="store_true", help="Vorhandenen ML-Datensatz verwenden.")
+    parser = argparse.ArgumentParser(
+        description="Baut Dataset und trainiert das finale Modell."
+    )
+    parser.add_argument(
+        "--skip-dataset",
+        action="store_true",
+        help="Vorhandenen ML-Datensatz verwenden.",
+    )
     args = parser.parse_args()
 
     if not args.skip_dataset:

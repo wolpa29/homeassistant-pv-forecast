@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import math
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 CLEAR_SKY_BASE_IRRADIANCE_W_M2 = 1098.0
@@ -41,8 +41,13 @@ def solar_position(
     if latitude is None or longitude is None:
         return empty_physical_solar_features()
 
-    aware_timestamp = timestamp.replace(tzinfo=ZoneInfo(timezone))
-    utc_offset_hours = aware_timestamp.utcoffset().total_seconds() / 3600
+    zone = ZoneInfo(timezone)
+    timestamp = (
+        timestamp.astimezone(zone)
+        if timestamp.tzinfo
+        else timestamp.replace(tzinfo=zone)
+    )
+    utc_offset_hours = timestamp.utcoffset().total_seconds() / 3600
     hour_float = timestamp.hour + timestamp.minute / 60
     day_of_year = timestamp.timetuple().tm_yday
 
@@ -74,10 +79,9 @@ def solar_position(
     hour_angle = math.radians(true_solar_minutes / 4 - 180)
     latitude_rad = math.radians(latitude)
 
-    cos_zenith = (
-        math.sin(latitude_rad) * math.sin(declination)
-        + math.cos(latitude_rad) * math.cos(declination) * math.cos(hour_angle)
-    )
+    cos_zenith = math.sin(latitude_rad) * math.sin(declination) + math.cos(
+        latitude_rad
+    ) * math.cos(declination) * math.cos(hour_angle)
     cos_zenith = clamp(cos_zenith, -1.0, 1.0)
     zenith = math.degrees(math.acos(cos_zenith))
     elevation = 90 - zenith
@@ -136,3 +140,12 @@ def solar_position(
         "clear_sky_horizontal_irradiance": clear_sky_horizontal,
         "clear_sky_panel_irradiance": clear_sky_panel,
     }
+
+
+def is_night_interval(elevation_deg: float) -> bool:
+    """Suppress only clear nighttime slots, including in the training metrics.
+
+    The sun can rise by at most about 3.8° per 15 min. A start below -5°
+    therefore leaves a margin for refraction and mixed dawn intervals.
+    """
+    return elevation_deg <= -5.0

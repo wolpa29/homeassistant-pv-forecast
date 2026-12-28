@@ -1,8 +1,7 @@
-#!/usr/bin/env python3
 """Zentrale Einstellungen fuer das PV-Forecast-Projekt."""
 
-from datetime import datetime
 import os
+from datetime import datetime
 from pathlib import Path
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -83,6 +82,8 @@ ML_END_DATE = env_date("ML_END_DATE", END_DATE)
 
 TIMEZONE = env_str("TIMEZONE", "Europe/Vienna")
 
+SUNNYPORTAL_TIMESTAMP = env_str("SUNNYPORTAL_TIMESTAMP", "auto")
+SUNNYPORTAL_NUMBER_FORMAT = env_str("SUNNYPORTAL_NUMBER_FORMAT", "auto")
 SUNNYPORTAL_EMAIL = env_str("SUNNYPORTAL_EMAIL")
 SUNNYPORTAL_PASSWORD = env_str("SUNNYPORTAL_PASSWORD")
 SUNNYPORTAL_LOGIN_URL = env_str(
@@ -103,14 +104,22 @@ PV_OBSERVED_PEAK_W = env_float("PV_OBSERVED_PEAK_W")
 ML_DATA_DIR = env_path("ML_DATA_DIR", DATA_DIR / "ml")
 ML_FEATURES_DIR = env_path("ML_FEATURES_DIR", ML_DATA_DIR / "features")
 
-WEATHER_FORECAST_OUTPUT = env_path("WEATHER_FORECAST_OUTPUT", ML_FEATURES_DIR / "weather_forecast_features.csv")
+WEATHER_FORECAST_OUTPUT = env_path(
+    "WEATHER_FORECAST_OUTPUT", ML_FEATURES_DIR / "weather_forecast_features.csv"
+)
 WEATHER_SECONDARY_FORECAST_OUTPUT = env_path(
     "WEATHER_SECONDARY_FORECAST_OUTPUT",
     ML_FEATURES_DIR / "weather_forecast_icon_features.csv",
 )
-WEATHER_SECONDARY_FORECAST_MODEL = env_str("WEATHER_SECONDARY_FORECAST_MODEL", "icon_eu")
-WEATHER_OBSERVED_OUTPUT = env_path("WEATHER_OBSERVED_OUTPUT", ML_FEATURES_DIR / "weather_observed_features.csv")
-ML_DATASET_OUTPUT = env_path("ML_DATASET_OUTPUT", ML_DATA_DIR / "ml_pv_forecast_dataset.csv")
+WEATHER_SECONDARY_FORECAST_MODEL = env_str(
+    "WEATHER_SECONDARY_FORECAST_MODEL", "icon_eu"
+)
+WEATHER_OBSERVED_OUTPUT = env_path(
+    "WEATHER_OBSERVED_OUTPUT", ML_FEATURES_DIR / "weather_observed_features.csv"
+)
+ML_DATASET_OUTPUT = env_path(
+    "ML_DATASET_OUTPUT", ML_DATA_DIR / "ml_pv_forecast_dataset.csv"
+)
 MODEL_DIR = env_path("MODEL_DIR", PROJECT_DIR / "models" / "pv_forecast_xgboost")
 
 WEATHER_FORECAST_ENDPOINT = "https://historical-forecast-api.open-meteo.com/v1/forecast"
@@ -133,46 +142,6 @@ NEIGHBOR_OFFSETS = env_int_list("NEIGHBOR_OFFSETS", (-4, -2, -1, 1, 2, 4))
 ACTIVE_PV_THRESHOLD_W = env_float("ACTIVE_PV_THRESHOLD_W", 200.0)
 SAFE_PREDICTION_FACTOR = env_float("SAFE_PREDICTION_FACTOR", 0.90)
 SAVE_FEATURE_IMPORTANCE = env_str("SAVE_FEATURE_IMPORTANCE", "true").lower() == "true"
-
-# Historische Forecast-Daten: entspricht moeglichst den Daten, die ein
-# Vorhersagemodell fuer spaetere Live-Optimierung auch sehen wuerde.
-WEATHER_15_MIN_VARIABLES = [
-    "temperature_2m",
-    "relative_humidity_2m",
-    "dew_point_2m",
-    "apparent_temperature",
-    "precipitation",
-    "rain",
-    "snowfall",
-    "snow_depth",
-    "weather_code",
-    "pressure_msl",
-    "surface_pressure",
-    "cloud_cover",
-    "cloud_cover_low",
-    "cloud_cover_mid",
-    "cloud_cover_high",
-    "vapour_pressure_deficit",
-    "et0_fao_evapotranspiration",
-    "wind_speed_10m",
-    "wind_speed_80m",
-    "wind_speed_120m",
-    "wind_speed_180m",
-    "wind_direction_10m",
-    "wind_direction_80m",
-    "wind_direction_120m",
-    "wind_direction_180m",
-    "wind_gusts_10m",
-    "visibility",
-    "shortwave_radiation",
-    "direct_radiation",
-    "diffuse_radiation",
-    "direct_normal_irradiance",
-    "global_tilted_irradiance",
-    "terrestrial_radiation",
-    "is_day",
-    "sunshine_duration",
-]
 
 # Tatsaechliche historische Wetterwerte/Reanalyse. Diese sind stuendlich und
 # eignen sich als Realitaetscheck oder Zusatzfeatures, aber nicht als Ersatz

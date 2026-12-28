@@ -1,0 +1,189 @@
+{
+  "title": "PV Forecast Planner",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Your solar installation",
+        "description": "The site location is shared with Open-Meteo for weather data. Predictions run inside Home Assistant.",
+        "data": {
+          "name": "Name",
+          "location": "Location",
+          "timezone": "Site time zone",
+          "panel_azimuth_deg": "Compass bearing",
+          "panel_tilt_deg": "Tilt",
+          "model_source": "Forecast model"
+        },
+        "data_description": {
+          "panel_azimuth_deg": "0° North · 90° East · 180° South · 270° West",
+          "panel_tilt_deg": "0° horizontal · 90° vertical",
+          "timezone": "For example Europe/Vienna"
+        }
+      },
+      "model": {
+        "title": "Configure model",
+        "data": {
+          "system_peak_w": "Your system's peak output",
+          "model_dir": "Directory containing model.json and features.json"
+        },
+        "data_description": {
+          "system_peak_w": "The example model was trained on another installation with an 8,960 W peak. Scaling is approximate. Check predictions before enabling automatic control.",
+          "model_dir": "Use an absolute path on the Home Assistant system. Both files are checked locally."
+        }
+      },
+      "forecast": {
+        "title": "Forecast and refresh",
+        "data": {
+          "forecast_days": "Calendar days including today",
+          "safe_forecast_factor": "Conservative forecast factor",
+          "refresh_hours": "Weather refresh interval",
+          "secondary_forecast_model": "Secondary weather model"
+        },
+        "data_description": {
+          "forecast_days": "Missing weather data may shorten the forecast.",
+          "safe_forecast_factor": "0.90 uses 90% of expected power.",
+          "refresh_hours": "Set 0 for custom automations. On startup, missing forecasts are fetched once.",
+          "secondary_forecast_model": "Match the training data. The example uses ICON-EU."
+        }
+      }
+    },
+    "error": {
+      "invalid_name": "Enter a name.",
+      "invalid_model": "Cannot load this model. Check the directory, files and model format.",
+      "invalid_model_name": "Choose a valid Open-Meteo model ID.",
+      "absolute_path": "Enter an absolute path.",
+      "invalid_geometry": "Check the location and angles.",
+      "invalid_timezone": "Unknown time zone."
+    },
+    "abort": {
+      "already_configured": "Already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "menu_options": {
+          "forecast": "Forecast and refresh",
+          "site": "Site and model"
+        }
+      },
+      "site": {
+        "title": "Your solar installation",
+        "description": "The site location is shared with Open-Meteo for weather data. Predictions run inside Home Assistant.",
+        "data": {
+          "location": "Location",
+          "timezone": "Site time zone",
+          "panel_azimuth_deg": "Compass bearing",
+          "panel_tilt_deg": "Tilt",
+          "model_source": "Forecast model"
+        },
+        "data_description": {
+          "panel_azimuth_deg": "0° North · 90° East · 180° South · 270° West",
+          "panel_tilt_deg": "0° horizontal · 90° vertical",
+          "timezone": "For example Europe/Vienna"
+        }
+      },
+      "forecast": {
+        "title": "Forecast and refresh",
+        "data": {
+          "forecast_days": "Calendar days including today",
+          "safe_forecast_factor": "Conservative forecast factor",
+          "refresh_hours": "Weather refresh interval",
+          "secondary_forecast_model": "Secondary weather model"
+        },
+        "data_description": {
+          "forecast_days": "Missing weather data may shorten the forecast.",
+          "safe_forecast_factor": "0.90 uses 90% of expected power.",
+          "refresh_hours": "Set 0 for custom automations. On startup, missing forecasts are fetched once.",
+          "secondary_forecast_model": "Match the training data. The example uses ICON-EU."
+        }
+      },
+      "model": {
+        "title": "Configure model",
+        "data": {
+          "system_peak_w": "Your system's peak output",
+          "model_dir": "Directory containing model.json and features.json"
+        },
+        "data_description": {
+          "system_peak_w": "The example model was trained on another installation with an 8,960 W peak. Scaling is approximate. Check predictions before enabling automatic control.",
+          "model_dir": "Use an absolute path on the Home Assistant system. Both files are checked locally."
+        }
+      }
+    },
+    "error": {
+      "invalid_name": "Enter a name.",
+      "invalid_model": "Cannot load this model. Check the directory, files and model format.",
+      "invalid_model_name": "Choose a valid Open-Meteo model ID.",
+      "absolute_path": "Enter an absolute path.",
+      "invalid_geometry": "Check the location and angles.",
+      "invalid_timezone": "Unknown time zone."
+    }
+  },
+  "selector": {
+    "model_source": {
+      "options": {
+        "example": "Scale the example model",
+        "local": "Load my own model"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "forecast_power": {
+        "name": "Forecast power"
+      },
+      "safe_forecast_power": {
+        "name": "Safe forecast power"
+      },
+      "energy_today_remaining": {
+        "name": "Remaining today"
+      },
+      "energy_tomorrow": {
+        "name": "Tomorrow"
+      },
+      "energy_next_24h": {
+        "name": "Next 24 hours"
+      },
+      "peak_power": {
+        "name": "Remaining peak power today"
+      },
+      "peak_time": {
+        "name": "Peak time"
+      },
+      "forecast_status": {
+        "name": "Forecast status",
+        "state": {
+          "missing": "Waiting for weather",
+          "fresh": "Current",
+          "partial": "Shorter coverage",
+          "cached": "Cached forecast",
+          "expired": "Expired",
+          "error": "Request failed"
+        }
+      },
+      "last_forecast": {
+        "name": "Last forecast"
+      }
+    }
+  },
+  "services": {
+    "update_forecast": {
+      "name": "Refresh PV forecast",
+      "description": "Fetch the weather and wait for the calculation."
+    },
+    "get_forecast": {
+      "name": "Read forecast",
+      "description": "Return both forecasts in watts with UTC timestamps."
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "PV Forecast Planner is not loaded."
+    },
+    "no_forecast": {
+      "message": "Refresh the forecast first."
+    },
+    "refresh_failed": {
+      "message": "No new forecast. Check connectivity, weather data and model."
+    }
+  }
+}

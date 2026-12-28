@@ -1,475 +1,263 @@
-"""Data coordinator for PV Forecast Planner."""
+"""Coordinate weather requests and local time projections."""
 
 from __future__ import annotations
 
-from dataclasses import replace
-from datetime import datetime
-from datetime import timedelta
-from functools import partial
-import json
+import asyncio
 import logging
-from pathlib import Path
-from typing import TYPE_CHECKING
+from dataclasses import asdict, replace
+from datetime import UTC, datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_ENTITY_ID, SERVICE_TURN_OFF, SERVICE_TURN_ON
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_track_utc_time_change
+from homeassistant.helpers.start import async_at_started
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .const import (
-    CONF_FORECAST_DAYS,
-    CONF_LATITUDE,
-    CONF_LONGITUDE,
-    CONF_MODEL_DIR,
-    CONF_PANEL_AZIMUTH_DEG,
-    CONF_PANEL_TILT_DEG,
-    CONF_SECONDARY_FORECAST_MODEL,
-    CONF_SAFE_FORECAST_FACTOR,
-    CONF_TIMEZONE,
-    DEFAULT_SAFE_FORECAST_FACTOR,
-    DOMAIN,
+from . import const as c
+from .pv.forecast import (
+    PvForecastConfig,
+    PvForecastResult,
+    create_pv_forecast,
+    get_model,
 )
-
-if TYPE_CHECKING:
-    from .load_planner import LoadPlanResult
-    from .pv.forecast import PvForecastResult
+from .pv.model import model_fingerprint
+from .settings import digest, forecast_config, settings
+from .timeline import MAX_AGE, Window, decode, encode, validate_curve, window
 
 _LOGGER = logging.getLogger(__name__)
-CACHE_DIR_NAME = "pv_forecast_planner"
-CURRENT_VALUE_REFRESH_INTERVAL = timedelta(minutes=1)
 
 
-class PvForecastCoordinator(DataUpdateCoordinator):
-    """Coordinate PV forecast refreshes."""
+def _fingerprint(config: PvForecastConfig, peak: float) -> str:
+    return digest([2, asdict(config), peak, model_fingerprint(config.model_dir)])
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
-        """Initialize the coordinator."""
+
+def _calculate(config: PvForecastConfig, peak: float, now: datetime):
+    """Blocking I/O and numeric work stay entirely outside HA's event loop."""
+    key = _fingerprint(config, peak)
+    result = create_pv_forecast(config, now=now)
+    if peak > 0:
+        model_peak = get_model(str(config.model_dir)).observed_peak_w
+        scale = peak / model_peak
+        result = replace(
+            result,
+            forecast_points=tuple(
+                replace(
+                    p,
+                    pv_power_w=p.pv_power_w * scale,
+                    safe_pv_power_w=p.safe_pv_power_w * scale,
+                )
+                for p in result.forecast_points
+            ),
+            current_power_w=result.current_power_w * scale,
+            safe_current_power_w=result.safe_current_power_w * scale,
+            total_energy_kwh=result.total_energy_kwh * scale,
+            safe_total_energy_kwh=result.safe_total_energy_kwh * scale,
+        )
+    if key != _fingerprint(config, peak):
+        raise ValueError("Model changed while calculating")
+    validate_curve(result)
+    return key, result
+
+
+def cache_store(hass, entry):
+    return Store(
+        hass, 1, f"{c.DOMAIN}.{entry.entry_id}.curve", private=True, atomic_writes=True
+    )
+
+
+def problem(reason):
+    return HomeAssistantError(translation_domain=c.DOMAIN, translation_key=reason)
+
+
+class PvForecastCoordinator(DataUpdateCoordinator[PvForecastResult]):
+    """Weather refreshes share one task. Local ticks can never reset fetch errors."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry):
+        super().__init__(hass, _LOGGER, name=c.DOMAIN, config_entry=entry)
         self.entry = entry
-        self.cache_path = Path(
-            hass.config.path(CACHE_DIR_NAME, f"last_forecast_{entry.entry_id}.json")
+        self.cfg = settings(entry)
+        self.config = forecast_config(self.cfg)
+        self.peak = (
+            float(self.cfg[c.CONF_PEAK])
+            if self.cfg[c.CONF_MODEL_DIR] == c.SAMPLE_MODEL
+            else 0
         )
-        self.load_plan: LoadPlanResult | None = None
-        self.load_config_path = Path(hass.config.path(CACHE_DIR_NAME, "loads.yaml"))
-        self._executed_load_event_keys: set[str] = set()
-        self._current_value_unsub = None
-        super().__init__(
-            hass,
-            _LOGGER,
-            name=DOMAIN,
-        )
+        self.zone = UTC
+        self.store = cache_store(hass, entry)
+        self.view: Window | None = None
+        self._request: asyncio.Task | None = None
+        self._fingerprint = None
+        self._stopping = False
+        self._running_from_cache = False
+        self._retry_after = None
+        self.last_attempt = None
+        self.model_error = False
+        self.series = ([], [])
 
-    @callback
-    def async_start_current_value_refresh(self) -> None:
-        """Start refreshing the current sensor value from the cached forecast."""
-        if self._current_value_unsub is not None:
-            return
-        self._current_value_unsub = async_track_time_interval(
-            self.hass,
-            self._async_handle_current_value_refresh,
-            CURRENT_VALUE_REFRESH_INTERVAL,
-        )
-        _LOGGER.info(
-            "Started PV current forecast value refresh: interval=%s",
-            CURRENT_VALUE_REFRESH_INTERVAL,
-        )
+    @property
+    def status(self):
+        if not self.view:
+            if not self.last_update_success or self.model_error:
+                return "error"
+            return "expired" if self.data else "missing"
+        if self.model_error or self._running_from_cache or not self.last_update_success:
+            return "cached"
+        return "partial" if self.view.partial else "fresh"
 
-    @callback
-    def async_stop_current_value_refresh(self) -> None:
-        """Stop refreshing the current sensor value."""
-        if self._current_value_unsub is None:
-            return
-        self._current_value_unsub()
-        self._current_value_unsub = None
-
-    @callback
-    def _async_handle_current_value_refresh(self, now: datetime) -> None:
-        """Refresh the current value from the stored forecast curve."""
-        self.async_refresh_current_value(now)
-
-    async def async_load_cached_data(self) -> None:
-        """Load the last successful forecast from disk."""
-        result = await self.hass.async_add_executor_job(
-            load_cached_forecast,
-            self.cache_path,
-        )
-        if result is None:
-            _LOGGER.info("No cached PV forecast found at %s", self.cache_path)
-            return
-
-        self.async_set_updated_data(result)
-        self.async_refresh_current_value()
-        _LOGGER.info(
-            "Loaded cached PV forecast: path=%s, generated_at=%s, points=%s",
-            self.cache_path,
-            result.generated_at,
-            len(result.forecast_points),
+    @property
+    def expires_at(self):
+        return (
+            min(self.view.end, self.data.generated_at + MAX_AGE) if self.view else None
         )
 
-    @callback
-    def async_refresh_current_value(self, now: datetime | None = None) -> bool:
-        """Update current sensor values from the stored forecast points."""
-        data = self.data
-        if data is None or not data.forecast_points:
-            return False
-
-        current_time = dt_util.as_local(now or dt_util.now()).replace(
-            tzinfo=None,
-            second=0,
-            microsecond=0,
-        )
-        first_point = data.forecast_points[0]
-        last_point = data.forecast_points[-1]
-        if current_time < first_point.timestamp:
-            _LOGGER.debug(
-                "PV forecast current value is before first forecast point: "
-                "current_time=%s, first_point=%s, generated_at=%s",
-                current_time,
-                first_point.timestamp,
-                data.generated_at,
+    async def _check_model(self):
+        """Detect a replaced model even between weather requests."""
+        try:
+            key = await self.hass.async_add_executor_job(
+                _fingerprint, self.config, self.peak
             )
-            current_time = first_point.timestamp
-            current_power_w = first_point.pv_power_w
-            safe_current_power_w = first_point.safe_pv_power_w
-            next_index = 0
-        elif current_time > last_point.timestamp:
-            _LOGGER.debug(
-                "PV forecast current value refresh skipped because forecast is expired: "
-                "current_time=%s, last_point=%s, generated_at=%s",
-                current_time,
-                last_point.timestamp,
-                data.generated_at,
+            self.model_error = self._fingerprint != key
+        except (OSError, ValueError):
+            self.model_error = True
+
+    def _project(self, now):
+        self.view = window(self.data, now, self.zone, self.config.forecast_days)
+
+    def _new_series(self, curve):
+        self.series = tuple(
+            [
+                [p.timestamp.isoformat(), round(getattr(p, key), 1)]
+                for p in curve.forecast_points
+            ]
+            for key in ("pv_power_w", "safe_pv_power_w")
+        )
+
+    async def async_prepare(self):
+        self.zone = await dt_util.async_get_time_zone(self.config.timezone)
+        if self.zone is None:
+            self.zone = UTC
+            self.model_error = True
+        try:
+            self._fingerprint = await self.hass.async_add_executor_job(
+                _fingerprint, self.config, self.peak
             )
-            return False
-        else:
-            previous_point = first_point
-            next_point = first_point
-            next_index = 0
-            for index, point in enumerate(data.forecast_points):
-                if point.timestamp >= current_time:
-                    next_point = point
-                    next_index = index
-                    break
-                previous_point = point
-
-            if previous_point.timestamp == next_point.timestamp:
-                current_power_w = next_point.pv_power_w
-                safe_current_power_w = next_point.safe_pv_power_w
-            else:
-                interval_seconds = (
-                    next_point.timestamp - previous_point.timestamp
-                ).total_seconds()
-                elapsed_seconds = (
-                    current_time - previous_point.timestamp
-                ).total_seconds()
-                factor = elapsed_seconds / interval_seconds
-                current_power_w = interpolate(
-                    previous_point.pv_power_w,
-                    next_point.pv_power_w,
-                    factor,
-                )
-                safe_current_power_w = interpolate(
-                    previous_point.safe_pv_power_w,
-                    next_point.safe_pv_power_w,
-                    factor,
-                )
-
-        if (
-            current_time == data.current_slot
-            and round(current_power_w, 1) == round(data.current_power_w, 1)
-            and round(safe_current_power_w, 1) == round(data.safe_current_power_w, 1)
+        except (OSError, ValueError):
+            self.model_error = True
+            return
+        try:
+            payload = await self.store.async_load()
+            if curve := decode(payload, self._fingerprint):
+                now = dt_util.utcnow()
+                if curve.generated_at > now + timedelta(minutes=1):
+                    raise ValueError("Future cache")
+                self._new_series(curve)
+                self.data = curve
+                self._project(now)
+                self._running_from_cache = True
+                self.last_update_success = not payload.get("failed", False)
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            OverflowError,
+            HomeAssistantError,
         ):
-            return False
+            _LOGGER.warning("Ignoring invalid PV cache, a new forecast is required")
 
-        remaining_points = data.forecast_points[next_index:]
-        remaining_interval_hours = 0.0
-        if next_index < len(data.forecast_points):
-            next_timestamp = data.forecast_points[next_index].timestamp
-            if next_timestamp > current_time:
-                remaining_interval_hours = (
-                    next_timestamp - current_time
-                ).total_seconds() / 3600
+    def async_start(self):
+        self.entry.async_on_unload(
+            async_track_utc_time_change(self.hass, self._tick, second=0)
+        )
+        self.entry.async_on_unload(async_at_started(self.hass, self._started))
 
-        refreshed = replace(
-            data,
-            current_slot=current_time,
-            current_power_w=current_power_w,
-            safe_current_power_w=safe_current_power_w,
-            total_energy_kwh=(
-                current_power_w * remaining_interval_hours / 1000
-                + sum(point.pv_energy_kwh for point in remaining_points)
-            ),
-            safe_total_energy_kwh=(
-                safe_current_power_w * remaining_interval_hours / 1000
-                + sum(point.safe_pv_energy_kwh for point in remaining_points)
-            ),
-        )
-        self.async_set_updated_data(refreshed)
-        _LOGGER.debug(
-            "PV current forecast value interpolated: current_time=%s, current_power_w=%.1f, "
-            "safe_current_power_w=%.1f, remaining_energy_kwh=%.3f",
-            refreshed.current_slot,
-            refreshed.current_power_w,
-            refreshed.safe_current_power_w,
-            refreshed.total_energy_kwh,
-        )
-        return True
+    async def _started(self, hass):
+        await self._tick(dt_util.utcnow(), initial=True)
 
-    async def _async_update_data(self) -> PvForecastResult:
-        """Fetch the latest PV forecast."""
-        from .pv.forecast import PvForecastConfig, create_pv_forecast
+    async def _tick(self, now, initial=False):
+        if self._stopping or self.hass.is_stopping or not self.hass.is_running:
+            return
+        if self.data and (not self._request or self._request.done()):
+            await self._check_model()
+        self._project(now)
+        self.async_update_listeners()
+        if self._stopping or self._request and not self._request.done():
+            return
+        hours = self.cfg[c.CONF_REFRESH]
+        due = (
+            not self.view
+            or self.model_error
+            or not self.last_update_success
+            or (hours and now >= self.data.generated_at + timedelta(hours=hours))
+        )
+        if (
+            due
+            and (hours or initial and not self.view)
+            and (not self._retry_after or now >= self._retry_after)
+        ):
+            await self.async_request_refresh()
 
-        settings = dict(self.entry.data)
-        settings.update(self.entry.options)
-        config = PvForecastConfig(
-            model_dir=settings[CONF_MODEL_DIR],
-            latitude=float(settings[CONF_LATITUDE]),
-            longitude=float(settings[CONF_LONGITUDE]),
-            timezone=str(settings[CONF_TIMEZONE]),
-            panel_azimuth_deg=float(settings[CONF_PANEL_AZIMUTH_DEG]),
-            panel_tilt_deg=float(settings[CONF_PANEL_TILT_DEG]),
-            forecast_days=int(settings[CONF_FORECAST_DAYS]),
-            safe_forecast_factor=float(
-                settings.get(CONF_SAFE_FORECAST_FACTOR, DEFAULT_SAFE_FORECAST_FACTOR)
-            ),
-            secondary_forecast_model=str(settings[CONF_SECONDARY_FORECAST_MODEL]),
-        )
-        _LOGGER.info(
-            "Starting PV forecast update: model_dir=%s, lat=%s, lon=%s, timezone=%s, "
-            "forecast_days=%s, safe_factor=%s, secondary_model=%s",
-            config.model_dir,
-            config.latitude,
-            config.longitude,
-            config.timezone,
-            config.forecast_days,
-            config.safe_forecast_factor,
-            config.secondary_forecast_model,
-        )
+    async def async_request_refresh(self):
+        if self._stopping:
+            raise problem("not_loaded")
+        if not self._request or self._request.done():
+            self._request = self.entry.async_create_background_task(
+                self.hass, self._refresh(), "pv_forecast_planner.refresh"
+            )
+        await asyncio.shield(self._request)
+
+    async def _refresh(self):
+        self.last_attempt = dt_util.utcnow()
+        await self.async_refresh()
+        if self._stopping:
+            return
+        if not self.last_update_success:
+            self._retry_after = dt_util.utcnow() + timedelta(minutes=15)
+            if self.data:
+                await self._save(self.data, failed=True)
+            self._project(dt_util.utcnow())
+            self.async_update_listeners()
+
+    async def _save(self, result, *, failed=False):
         try:
-            result = await self.hass.async_add_executor_job(
-                partial(create_pv_forecast, config, now=dt_util.now()),
+            await self.store.async_save(
+                encode(result, self._fingerprint, failed=failed)
             )
-            _LOGGER.info(
-                "PV forecast update successful: current_slot=%s, current_power_w=%.1f, "
-                "points=%s, total_energy_kwh=%.3f",
-                result.current_slot,
-                result.current_power_w,
-                len(result.forecast_points),
-                result.total_energy_kwh,
-            )
-            await self.hass.async_add_executor_job(
-                save_cached_forecast,
-                self.cache_path,
-                result,
-            )
-            return result
-        except Exception as err:
-            _LOGGER.exception("PV forecast update failed")
-            if self.data is not None:
-                _LOGGER.warning(
-                    "Keeping previous PV forecast data after failed update: "
-                    "generated_at=%s, points=%s",
-                    self.data.generated_at,
-                    len(self.data.forecast_points),
-                )
-            raise UpdateFailed(f"Could not update PV forecast: {err}") from err
+        except (OSError, HomeAssistantError):
+            _LOGGER.warning("Failed to persist PV curve")
 
-    async def async_update_load_plan(self) -> None:
-        """Update the basic load plan from the stored forecast."""
-        from .load_planner import create_load_plan, load_load_config
-
-        if self.data is None:
-            raise UpdateFailed("No PV forecast available for load planning")
-
-        now = dt_util.as_local(dt_util.now()).replace(tzinfo=None, second=0, microsecond=0)
-        _LOGGER.info("Starting load plan update: config=%s", self.load_config_path)
+    async def _async_update_data(self):
         try:
-            base_load_w, loads = await self.hass.async_add_executor_job(
-                load_load_config,
-                self.load_config_path,
+            key, result = await self.hass.async_add_executor_job(
+                _calculate, self.config, self.peak, dt_util.utcnow()
             )
-            result = await self.hass.async_add_executor_job(
-                partial(
-                    create_load_plan,
-                    forecast_points=self.data.forecast_points,
-                    base_load_w=base_load_w,
-                    loads=loads,
-                    now=now,
-                )
+            view = window(
+                result, dt_util.utcnow(), self.zone, self.config.forecast_days
             )
-        except Exception as err:
-            _LOGGER.exception("Load plan update failed")
-            raise UpdateFailed(f"Could not update load plan: {err}") from err
+            if not view:
+                raise ValueError("No current data")
+        except (OSError, ValueError, TypeError, LookupError, ArithmeticError) as exc:
+            self.model_error = isinstance(exc, (FileNotFoundError, PermissionError))
+            raise UpdateFailed(f"PV forecast failed ({type(exc).__name__})") from None
+        self._fingerprint = key
+        await self._save(result)
+        self.view = view
+        self._new_series(result)
+        self._retry_after = None
+        self.model_error = False
+        self._running_from_cache = False
+        return result
 
-        self.load_plan = result
-        self._executed_load_event_keys.clear()
-        self.async_set_updated_data(self.data)
-        _LOGGER.info(
-            "Load plan update successful: loads=%s, forecast_start=%s, forecast_end=%s",
-            len(result.planned_loads),
-            result.forecast_start,
-            result.forecast_end,
-        )
-
-    async def async_run_due_load_events(self) -> int:
-        """Run load plan events that are due now."""
-        if self.load_plan is None:
-            _LOGGER.warning("No load plan available, skipping due load events")
-            return 0
-
-        now = dt_util.as_local(dt_util.now()).replace(tzinfo=None, second=0, microsecond=0)
-        due_after = now - timedelta(minutes=1)
-        executed_count = 0
-        _LOGGER.debug(
-            "Checking due load events: now=%s, event_count=%s",
-            now,
-            len(self.load_plan.events),
-        )
-
-        for event in self.load_plan.events:
-            if event.time > now or event.time < due_after:
-                continue
-
-            event_key = load_event_key(event)
-            if event_key in self._executed_load_event_keys:
-                _LOGGER.debug(
-                    "Load plan event already executed: time=%s, device=%s, action=%s",
-                    event.time,
-                    event.device,
-                    event.action,
-                )
-                continue
-
-            self._executed_load_event_keys.add(event_key)
-            if event.script:
-                _LOGGER.info(
-                    "Executing load plan script event: time=%s, device=%s, action=%s, script=%s",
-                    event.time,
-                    event.device,
-                    event.action,
-                    event.script,
-                )
-                await self.hass.services.async_call(
-                    "script",
-                    SERVICE_TURN_ON,
-                    {ATTR_ENTITY_ID: event.script},
-                    blocking=False,
-                )
-                executed_count += 1
-                continue
-
-            if event.entity_id:
-                service = SERVICE_TURN_ON if event.action == "turn_on" else SERVICE_TURN_OFF
-                _LOGGER.info(
-                    "Executing load plan entity event: time=%s, device=%s, action=%s, "
-                    "entity_id=%s",
-                    event.time,
-                    event.device,
-                    event.action,
-                    event.entity_id,
-                )
-                await self.hass.services.async_call(
-                    "homeassistant",
-                    service,
-                    {ATTR_ENTITY_ID: event.entity_id},
-                    blocking=False,
-                )
-                executed_count += 1
-                continue
-
-            _LOGGER.warning(
-                "Skipping load plan event without script or entity_id: time=%s, "
-                "device=%s, action=%s",
-                event.time,
-                event.device,
-                event.action,
-            )
-
-        _LOGGER.info("Due load event run finished: executed=%s", executed_count)
-        return executed_count
+    async def async_shutdown(self):
+        self._stopping = True
+        if self._request and not self._request.done():
+            self._request.cancel()
+            await asyncio.gather(self._request, return_exceptions=True)
+        await super().async_shutdown()
 
 
-def save_cached_forecast(path: Path, result: PvForecastResult) -> None:
-    """Save the last successful PV forecast to disk."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = path.with_suffix(".tmp")
-    temp_path.write_text(
-        json.dumps(forecast_result_to_dict(result), separators=(",", ":")),
-        encoding="utf-8",
-    )
-    temp_path.replace(path)
-    _LOGGER.info(
-        "Saved cached PV forecast: path=%s, generated_at=%s, points=%s",
-        path,
-        result.generated_at,
-        len(result.forecast_points),
-    )
-
-
-def load_cached_forecast(path: Path) -> PvForecastResult | None:
-    """Load the last successful PV forecast from disk."""
-    if not path.exists():
-        return None
-
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        return forecast_result_from_dict(payload)
-    except Exception:
-        _LOGGER.exception("Could not load cached PV forecast from %s", path)
-        return None
-
-
-def forecast_result_to_dict(result: PvForecastResult) -> dict[str, object]:
-    """Convert a forecast result to JSON-safe data."""
-    return {
-        "generated_at": result.generated_at.isoformat(),
-        "current_slot": result.current_slot.isoformat(),
-        "current_power_w": result.current_power_w,
-        "safe_current_power_w": result.safe_current_power_w,
-        "total_energy_kwh": result.total_energy_kwh,
-        "safe_total_energy_kwh": result.safe_total_energy_kwh,
-        "forecast_points": [
-            {
-                "timestamp": point.timestamp.isoformat(),
-                "pv_power_w": point.pv_power_w,
-                "safe_pv_power_w": point.safe_pv_power_w,
-            }
-            for point in result.forecast_points
-        ],
-    }
-
-
-def interpolate(start: float, end: float, factor: float) -> float:
-    """Linearly interpolate between two values."""
-    return start + (end - start) * factor
-
-
-def load_event_key(event: object) -> str:
-    """Return a stable in-memory key for a load plan event."""
-    return (
-        f"{event.time.isoformat()}|{event.device}|{event.action}|"
-        f"{event.entity_id or ''}|{event.script or ''}"
-    )
-
-
-def forecast_result_from_dict(payload: dict[str, object]) -> PvForecastResult:
-    """Convert cached JSON-safe data back to a forecast result."""
-    from .pv.forecast import PvForecastPoint, PvForecastResult
-
-    return PvForecastResult(
-        generated_at=datetime.fromisoformat(str(payload["generated_at"])),
-        current_slot=datetime.fromisoformat(str(payload["current_slot"])),
-        current_power_w=float(payload["current_power_w"]),
-        safe_current_power_w=float(payload["safe_current_power_w"]),
-        total_energy_kwh=float(payload["total_energy_kwh"]),
-        safe_total_energy_kwh=float(payload["safe_total_energy_kwh"]),
-        forecast_points=tuple(
-            PvForecastPoint(
-                timestamp=datetime.fromisoformat(str(point["timestamp"])),
-                pv_power_w=float(point["pv_power_w"]),
-                safe_pv_power_w=float(point["safe_pv_power_w"]),
-            )
-            for point in payload["forecast_points"]
-        ),
-    )
+type PvEntry = ConfigEntry[PvForecastCoordinator]
