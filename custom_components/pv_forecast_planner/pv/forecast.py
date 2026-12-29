@@ -24,6 +24,11 @@ from .weather import (
 INTERVAL_MINUTES = 15
 _LOGGER = logging.getLogger(__name__)
 
+# Owned by a single site refresh. A failed request is remembered for that
+# refresh only, so extra arrays do not multiply network retries.
+WeatherRows = dict[datetime, dict[str, float]]
+WeatherCache = dict[tuple, WeatherRows | None]
+
 
 @dataclass(frozen=True)
 class PvForecastPoint:
@@ -76,6 +81,7 @@ def create_pv_forecast(
     config: PvForecastConfig,
     *,
     now: datetime,
+    weather_cache: WeatherCache | None = None,
 ) -> PvForecastResult:
     """Create a PV forecast from Open-Meteo data and the configured model."""
     if now.tzinfo is None or now.utcoffset() is None:
@@ -89,7 +95,8 @@ def create_pv_forecast(
     zone = ZoneInfo(config.timezone)
     now = now.astimezone(UTC)
     current_slot = floor_to_interval(now, INTERVAL_MINUTES)
-    end_date = now.astimezone(zone).date() + timedelta(days=config.forecast_days)
+    day = now.astimezone(zone).date()
+    end_date = day + timedelta(days=config.forecast_days)
     end = datetime.combine(end_date, time.min, zone).astimezone(UTC)
     model = get_model(str(config.model_dir))
     factor = (
@@ -111,10 +118,36 @@ def create_pv_forecast(
         "panel": panel if schema_v2 else None,
         "deadline": monotonic() + REQUEST_BUDGET_SECONDS,
     }
-    primary = fetch_open_meteo_forecast(**params)
-    secondary = fetch_open_meteo_forecast(
-        **params, model=config.secondary_forecast_model
-    )
+
+    def weather(source: str | None = None) -> WeatherRows:
+        # Schema 1 requests site weather and uses the panel angles locally.
+        # Schema 2 also asks Open-Meteo for panel-specific irradiance.
+        key = (
+            config.latitude,
+            config.longitude,
+            config.timezone,
+            day,
+            config.forecast_days,
+            source,
+            (panel["azimuth"], panel["tilt"]) if schema_v2 else None,
+        )
+        if weather_cache is not None and key in weather_cache:
+            cached = weather_cache[key]
+            if cached is None:
+                raise OSError("Weather request failed earlier in this refresh")
+            return cached
+        try:
+            rows = fetch_open_meteo_forecast(**params, model=source)
+        except (OSError, ValueError):
+            if weather_cache is not None:
+                weather_cache[key] = None
+            raise
+        if weather_cache is not None:
+            weather_cache[key] = rows
+        return rows
+
+    primary = weather()
+    secondary = weather(config.secondary_forecast_model)
     available = primary.keys() & secondary.keys()
     if current_slot not in available:
         raise ValueError("No complete weather data for the current PV interval")

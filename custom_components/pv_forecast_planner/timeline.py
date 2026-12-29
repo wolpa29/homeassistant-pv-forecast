@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
@@ -72,6 +73,56 @@ def validate_curve(curve: PvForecastResult) -> None:
         curve.safe_total_energy_kwh
     ):
         raise ValueError("Invalid forecast energy")
+
+
+def _from_points(
+    generated: datetime, points: tuple[PvForecastPoint, ...]
+) -> PvForecastResult:
+    """Rebuild the summary using only the unused part of the first interval."""
+    first = points[0]
+    fraction = (first.timestamp + STEP - generated) / STEP
+    result = PvForecastResult(
+        generated,
+        first.timestamp,
+        first.pv_power_w,
+        first.safe_pv_power_w,
+        first.pv_energy_kwh * fraction + sum(p.pv_energy_kwh for p in points[1:]),
+        first.safe_pv_energy_kwh * fraction
+        + sum(p.safe_pv_energy_kwh for p in points[1:]),
+        points,
+    )
+    validate_curve(result)
+    return result
+
+
+def combine(curves: Sequence[PvForecastResult]) -> PvForecastResult:
+    """Sum only the UTC intervals covered by every array at this site.
+
+    The newest generation defines the common start. The caller must enforce
+    the expiry of each individual source, including older cached forecasts.
+    """
+    if not curves:
+        raise ValueError("No PV forecasts to combine")
+    for curve in curves:
+        validate_curve(curve)
+    generated = max(utc_time(c.generated_at) for c in curves)
+    start = max(utc_time(c.current_slot) for c in curves)
+    # Each validated series has consecutive quarter hours. Align the starts,
+    # then stop exactly when the shortest remaining series ends.
+    aligned = [
+        c.forecast_points[(start - utc_time(c.current_slot)) // STEP :] for c in curves
+    ]
+    points = tuple(
+        PvForecastPoint(
+            start + index * STEP,
+            sum(p.pv_power_w for p in slot),
+            sum(p.safe_pv_power_w for p in slot),
+        )
+        for index, slot in enumerate(zip(*aligned, strict=False))
+    )
+    if not points:
+        raise ValueError("No common PV intervals")
+    return _from_points(generated, points)
 
 
 def window(
@@ -171,18 +222,6 @@ def decode(payload: dict | None, key: str) -> PvForecastResult | None:
             for p in points
         ):
             raise ValueError("Invalid cached power")
-        first = points[0]
-        elapsed = (generated - first.timestamp).total_seconds() / 3600000
-        curve = PvForecastResult(
-            generated,
-            first.timestamp,
-            first.pv_power_w,
-            first.safe_pv_power_w,
-            sum(p.pv_energy_kwh for p in points) - first.pv_power_w * elapsed,
-            sum(p.safe_pv_energy_kwh for p in points) - first.safe_pv_power_w * elapsed,
-            points,
-        )
-        validate_curve(curve)
+        return _from_points(generated, points)
     except (TypeError, KeyError, OverflowError) as err:
         raise ValueError("Invalid forecast cache") from err
-    return curve

@@ -1,7 +1,9 @@
-"""Read and refresh the predicted solar production."""
+"""Read the total or one array and refresh the entire site in one request."""
 
 import probatio as vol
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, SERVICE_UPDATE_FORECAST
@@ -23,11 +25,25 @@ def async_setup_services(hass: HomeAssistant) -> None:
             raise problem("refresh_failed")
 
     async def get_forecast(call: ServiceCall) -> dict:
-        target = coordinator()
-        current = window(
-            target.data, dt_util.utcnow(), target.zone, target.config.forecast_days
-        )
-        if current is None:
+        site = coordinator()
+        target = site.site
+        if entity_id := call.data.get("entity_id"):
+            entity = er.async_get(hass).async_get(entity_id)
+            if (
+                not entity
+                or entity.platform != DOMAIN
+                or entity.config_entry_id != site.entry.entry_id
+            ):
+                raise problem("unknown_sensor")
+            if entity.config_subentry_id:
+                target = site.arrays.get(entity.config_subentry_id)
+            elif entity.unique_id.startswith(f"{site.entry.entry_id}_primary_"):
+                target = site.arrays["primary"]
+            if target is None:
+                raise problem("unknown_sensor")
+        now = dt_util.utcnow()
+        current = window(target.data, now, site.zone, target.config.forecast_days)
+        if current is None or not target.expires_at or now >= target.expires_at:
             raise problem("no_forecast")
         return {
             "generated_at": target.data.generated_at.isoformat(),
@@ -46,6 +62,6 @@ def async_setup_services(hass: HomeAssistant) -> None:
         DOMAIN,
         "get_forecast",
         get_forecast,
-        schema=vol.Schema({}),
+        schema=vol.Schema({vol.Optional("entity_id"): cv.entity_id}),
         supports_response=SupportsResponse.ONLY,
     )

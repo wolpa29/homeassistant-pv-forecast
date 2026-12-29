@@ -1,43 +1,47 @@
-# PV Forecast Planner
+# PV Forecast
 
 Home Assistant 2026.12+ · [Deutsch](docs/README.de.md) · [Sensors & examples](docs/reference.md)
 
-How much solar energy is left today, and when will the panels peak? I wanted both answers on one card. The forecast runs in Home Assistant using weather data from [Open-Meteo](https://open-meteo.com/).
-
-> [!WARNING]
-> **Upgrading from 0.2.x?** Load planning is gone. Check running appliances and arrange any pending shutoffs **before updating**. [Remove the old automation steps first.](docs/reference.md#upgrading-from-02x)
+I have panels on the roof and on the carport. I wanted to see how much each one will produce and how much I'll have in total.
 
 <p align="center">
-  <img src="assets/card.png" width="430" alt="Example solar forecast with 45 kWh left today, a peak of 7.62 kW at 12:45 and a lower dashed estimate">
-  <br><sub>Example day · 45 kWh left today. The dashed line shows a more cautious estimate.</sub>
+  <img src="assets/card.png" width="430" alt="Solar forecast with Total, Roof and Carport views and a dashed conservative estimate">
+  <br><sub>Example day · Switch between Total, Roof and Carport, or drag across the chart to see a quarter hour.</sub>
 </p>
+
+**Already using PV Forecast Planner?** Update the existing integration. Your current sensors become the site total. If you're still on 0.2.x, [check pending shutoffs before updating](docs/reference.md#upgrading-from-02x).
 
 ## 1. Install
 
-[![Open in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=wolpa29&repository=homeassistant-pv-forecast-planner&category=integration)
+[![Open in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=wolpa29&repository=homeassistant-pv-forecast&category=integration)
 
-Select **Install** and connect GitHub if prompted. You can also paste [this repository URL](https://github.com/wolpa29/homeassistant-pv-forecast-planner) into **Settings → Marketplace → Add from link**. Choose **Integration** if asked.
+Select **Install** and connect GitHub if prompted. You can also paste [this repository URL](https://github.com/wolpa29/homeassistant-pv-forecast) into **Settings → Marketplace → Add from link**. Choose **Integration** if asked.
 
-Restart Home Assistant. If setup doesn't open, go to **Settings → Devices & services → Add integration → PV Forecast Planner**.
+Restart Home Assistant. If setup doesn't open, go to **Settings → Devices & services → Add integration → PV Forecast**.
 
-## 2. Set up your roof
+## 2. Set up your first array
 
-I'd start with **Scale the example model**. You can try it without collecting any production data.
+Check your location and time zone. Name the first array **Roof** and choose **Scale the example model**. Enter the peak power of that array alone. For 6 kWp, enter **6000**.
 
-| Setup screen | What to enter |
-| --- | --- |
-| Your solar installation | Check the map and time zone. Bearing is 90° east, 180° south or 270° west. A flat panel has 0° tilt. |
-| Configure model | Enter peak power in watts. For an 8 kWp system, enter **8000**. |
-| Forecast and refresh | Start with **2 days**, a **0.90** factor and a **3 h** refresh. Two days cover today and tomorrow. |
+Start with **2 days** and a **3 h** weather refresh. At a factor of **0.90**, a 4 kW forecast gives a dashed estimate of 3.6 kW. Actual output can be lower.
 
-At 0.90, a 4 kW forecast gives a conservative estimate of 3.6 kW. Actual output can be lower. The example model was trained on a different roof, so compare a few days with your meter.
+## 3. Add a carport or another roof
 
-Open-Meteo receives your location for weather requests. [Newer models](docs/model.md) also send panel angles.
+Under **Devices & services → PV Forecast**, choose **Add PV array**. Each array has its own model, orientation and size. Here's an example for one site.
 
-## 3. Add the card
+| Array | Peak power | Compass bearing | Tilt |
+| --- | ---: | --- | ---: |
+| Roof | 6,000 W | 180° south | 35° |
+| Carport | 3,000 W | 90° east | 10° |
 
-Reload the page. Open **Edit dashboard → Add card → PV Forecast Planner**. Choose **Forecast power** for the solid line and **Safe forecast power** for the dashed line. Drag across the chart to see each quarter hour.
+Count each panel once. If your old model already covers both arrays, [check it before splitting them](docs/reference.md#multiple-arrays). To rename the first array, use **Configure → Site and model**.
 
-For the **Energy dashboard**, edit your solar production source, keep your measured energy meter and select **PV Forecast Planner** as the forecast provider.
+## 4. Add the card
 
-[Manual installation](docs/reference.md#manual-installation) · [Card YAML](docs/reference.md#dashboards) · [Train your own model](tools/README.md) · [Battery forecast](https://github.com/wolpa29/homeassistant-battery-forecast)
+Reload the page. Select **Edit dashboard → Add card → PV Forecast**. Pick **Power** for the solid line and **Conservative power** for the dashed one. The array switcher appears when you have more than one array.
+
+For [Battery SoC Forecast](https://github.com/wolpa29/homeassistant-battery-forecast), choose a **site total** power sensor. On the Energy dashboard, use PV Forecast once for the whole site and keep your measured solar production meter.
+
+The forecast runs locally. [Open-Meteo](https://open-meteo.com/) receives your coordinates for weather requests and, with newer models, the panel angles.
+
+[Manual installation](docs/reference.md#manual-installation) · [Card YAML](docs/reference.md#dashboards) · [Train your own model](tools/README.md)

@@ -1,14 +1,15 @@
 {
-  "title": "PV Forecast Planner",
+  "title": "PV Forecast",
   "config": {
     "step": {
       "user": {
         "title": "Your solar installation",
         "description": "The site location is shared with Open-Meteo for weather data. Predictions run inside Home Assistant.",
         "data": {
-          "name": "Name",
+          "name": "Site name",
           "location": "Location",
           "timezone": "Site time zone",
+          "array_name": "First array name",
           "panel_azimuth_deg": "Compass bearing",
           "panel_tilt_deg": "Tilt",
           "model_source": "Forecast model"
@@ -16,19 +17,21 @@
         "data_description": {
           "panel_azimuth_deg": "0° North · 90° East · 180° South · 270° West",
           "panel_tilt_deg": "0° horizontal · 90° vertical",
-          "timezone": "For example Europe/Vienna"
+          "timezone": "For example Europe/Vienna",
+          "array_name": "For example, Roof. You can add other arrays such as a carport later."
         }
       },
       "model": {
         "title": "Configure model",
         "data": {
-          "system_peak_w": "Your system's peak output",
+          "system_peak_w": "Peak output of this array",
           "model_dir": "Directory containing model.json and features.json"
         },
         "data_description": {
-          "system_peak_w": "The example model was trained on another installation with an 8,960 W peak. Scaling is approximate. Check predictions before enabling automatic control.",
+          "system_peak_w": "Enter only this array’s power in watts. The example scales a forecast from a different 8,960 W array.",
           "model_dir": "Use an absolute path on the Home Assistant system. Both files are checked locally."
-        }
+        },
+        "description": "Use a model for the first array only. A model for the whole site would count additional arrays twice."
       },
       "forecast": {
         "title": "Forecast and refresh",
@@ -52,7 +55,8 @@
       "invalid_model_name": "Choose a valid Open-Meteo model ID.",
       "absolute_path": "Enter an absolute path.",
       "invalid_geometry": "Check the location and angles.",
-      "invalid_timezone": "Unknown time zone."
+      "invalid_timezone": "Unknown time zone.",
+      "duplicate_name": "This array name is already in use. Choose another name."
     },
     "abort": {
       "already_configured": "Already configured."
@@ -72,6 +76,7 @@
         "data": {
           "location": "Location",
           "timezone": "Site time zone",
+          "array_name": "First array name",
           "panel_azimuth_deg": "Compass bearing",
           "panel_tilt_deg": "Tilt",
           "model_source": "Forecast model"
@@ -79,7 +84,8 @@
         "data_description": {
           "panel_azimuth_deg": "0° North · 90° East · 180° South · 270° West",
           "panel_tilt_deg": "0° horizontal · 90° vertical",
-          "timezone": "For example Europe/Vienna"
+          "timezone": "For example Europe/Vienna",
+          "array_name": "For example, Roof. You can add other arrays such as a carport later."
         }
       },
       "forecast": {
@@ -100,13 +106,14 @@
       "model": {
         "title": "Configure model",
         "data": {
-          "system_peak_w": "Your system's peak output",
+          "system_peak_w": "Peak output of this array",
           "model_dir": "Directory containing model.json and features.json"
         },
         "data_description": {
-          "system_peak_w": "The example model was trained on another installation with an 8,960 W peak. Scaling is approximate. Check predictions before enabling automatic control.",
+          "system_peak_w": "Enter only this array’s power in watts. The example scales a forecast from a different 8,960 W array.",
           "model_dir": "Use an absolute path on the Home Assistant system. Both files are checked locally."
-        }
+        },
+        "description": "Use a model for the first array only. A model for the whole site would count additional arrays twice."
       }
     },
     "error": {
@@ -115,7 +122,69 @@
       "invalid_model_name": "Choose a valid Open-Meteo model ID.",
       "absolute_path": "Enter an absolute path.",
       "invalid_geometry": "Check the location and angles.",
-      "invalid_timezone": "Unknown time zone."
+      "invalid_timezone": "Unknown time zone.",
+      "duplicate_name": "This array name is already in use. Choose another name."
+    }
+  },
+  "config_subentries": {
+    "array": {
+      "entry_type": "PV array",
+      "initiate_flow": {
+        "user": "Add PV array",
+        "reconfigure": "Reconfigure PV array"
+      },
+      "step": {
+        "user": {
+          "title": "Add PV array",
+          "description": "Set this array’s orientation. It shares the site and weather settings with the first array.",
+          "data": {
+            "array_name": "Array name",
+            "panel_azimuth_deg": "Compass bearing",
+            "panel_tilt_deg": "Tilt",
+            "model_source": "Forecast model"
+          },
+          "data_description": {
+            "panel_azimuth_deg": "0° North · 90° East · 180° South · 270° West",
+            "panel_tilt_deg": "0° horizontal · 90° vertical"
+          }
+        },
+        "reconfigure": {
+          "title": "Reconfigure PV array",
+          "description": "Set this array’s orientation. It shares the site and weather settings with the first array.",
+          "data": {
+            "array_name": "Array name",
+            "panel_azimuth_deg": "Compass bearing",
+            "panel_tilt_deg": "Tilt",
+            "model_source": "Forecast model"
+          },
+          "data_description": {
+            "panel_azimuth_deg": "0° North · 90° East · 180° South · 270° West",
+            "panel_tilt_deg": "0° horizontal · 90° vertical"
+          }
+        },
+        "model": {
+          "title": "Configure model",
+          "data": {
+            "system_peak_w": "Peak output of this array",
+            "model_dir": "Directory containing model.json and features.json"
+          },
+          "data_description": {
+            "system_peak_w": "Enter only this array’s power in watts. The example scales a forecast from a different 8,960 W array.",
+            "model_dir": "Use an absolute path on the Home Assistant system. Both files are checked locally."
+          },
+          "description": "Use a model for this array alone. Its forecast is added to the site total."
+        }
+      },
+      "error": {
+        "invalid_name": "Enter a name.",
+        "invalid_model": "Cannot load this model. Check the directory, files and model format.",
+        "absolute_path": "Enter an absolute path.",
+        "invalid_geometry": "Check the location and angles.",
+        "duplicate_name": "This array name is already in use. Choose another name."
+      },
+      "abort": {
+        "array_removed": "This array has already been removed."
+      }
     }
   },
   "selector": {
@@ -129,10 +198,10 @@
   "entity": {
     "sensor": {
       "forecast_power": {
-        "name": "Forecast power"
+        "name": "Power"
       },
       "safe_forecast_power": {
-        "name": "Safe forecast power"
+        "name": "Conservative power"
       },
       "energy_today_remaining": {
         "name": "Remaining today"
@@ -172,18 +241,27 @@
     },
     "get_forecast": {
       "name": "Read forecast",
-      "description": "Return both forecasts in watts with UTC timestamps."
+      "description": "Return both forecasts in watts with UTC timestamps.",
+      "fields": {
+        "entity_id": {
+          "name": "Array sensor",
+          "description": "Select a sensor from one array, or leave this empty for the total of all arrays."
+        }
+      }
     }
   },
   "exceptions": {
     "not_loaded": {
-      "message": "PV Forecast Planner is not loaded."
+      "message": "PV Forecast is not loaded."
     },
     "no_forecast": {
       "message": "Refresh the forecast first."
     },
     "refresh_failed": {
       "message": "No new forecast. Check connectivity, weather data and model."
+    },
+    "unknown_sensor": {
+      "message": "Select a sensor from this PV integration."
     }
   }
 }

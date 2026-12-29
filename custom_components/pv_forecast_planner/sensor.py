@@ -9,11 +9,13 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import EntityCategory, UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DEFAULT_NAME, DOMAIN
 from .coordinator import PvEntry, PvForecastCoordinator
 
 PARALLEL_UPDATES = 0
@@ -75,33 +77,66 @@ async def async_setup_entry(
     entry: PvEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
+    # The original device and unique IDs always represent the whole site.
     async_add_entities(ForecastSensor(entry, d) for d in DESCRIPTIONS)
+    target = entry.runtime_data
+    if len(target.arrays) == 1:
+        # HA clears deleted subentries. The primary array belongs to the site
+        # itself and no longer needs duplicate sensors after the last removal.
+        registry = er.async_get(hass)
+        for desc in DESCRIPTIONS:
+            uid = f"{entry.entry_id}_primary_{desc.key}"
+            if entity_id := registry.async_get_entity_id("sensor", DOMAIN, uid):
+                registry.async_remove(entity_id)
+        devices = dr.async_get(hass)
+        if device := devices.async_get_device_by_identifier(
+            (DOMAIN, f"{entry.entry_id}_primary"), entry.entry_id
+        ):
+            devices.async_remove_device(device.id)
+        return
+    for key in target.arrays:
+        async_add_entities(
+            [ForecastSensor(entry, d, key) for d in DESCRIPTIONS],
+            config_subentry_id=None if key == "primary" else key,
+        )
 
 
 class ForecastSensor(CoordinatorEntity[PvForecastCoordinator], SensorEntity):
     _attr_has_entity_name = True
     _unrecorded_attributes = frozenset({"forecast", "forecast_format"})
 
-    def __init__(self, entry: PvEntry, description: SensorEntityDescription):
+    def __init__(
+        self,
+        entry: PvEntry,
+        description: SensorEntityDescription,
+        array_id: str = "total",
+    ):
         super().__init__(entry.runtime_data, context=description.key)
         self.entity_description = description
         self.key = description.key
-        self._attr_unique_id = f"{entry.entry_id}_{description.key}"
+        self._array_id = array_id
+        self._site_id = entry.entry_id
+        is_site = array_id == "total"
+        self._source = (
+            self.coordinator.site if is_site else self.coordinator.arrays[array_id]
+        )
+        device_id = entry.entry_id if is_site else f"{entry.entry_id}_{array_id}"
+        self._attr_unique_id = f"{device_id}_{description.key}"
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name=entry.title,
-            manufacturer="PV Forecast Planner",
+            identifiers={(DOMAIN, device_id)},
+            name=entry.title if is_site else self._source.name,
+            manufacturer=DEFAULT_NAME,
             entry_type=DeviceEntryType.SERVICE,
         )
 
     @property
     def available(self):
         # A failed weather request must not hide a valid curve.
-        return self.key not in FIELDS or self.coordinator.view is not None
+        return self.key not in FIELDS or self._source.view is not None
 
     @property
     def native_value(self):
-        target = self.coordinator
+        target = self._source
         match self.key:
             case "forecast_status":
                 return target.status
@@ -116,12 +151,24 @@ class ForecastSensor(CoordinatorEntity[PvForecastCoordinator], SensorEntity):
 
     @property
     def extra_state_attributes(self):
-        target = self.coordinator
-        if self.key not in ("forecast_power", "safe_forecast_power") or not (
-            view := target.view
-        ):
+        target = self._source
+        if self.key not in ("forecast_power", "safe_forecast_power"):
             return None
         safe = self.key == "safe_forecast_power"
+        metadata = {
+            "pv_site_id": self._site_id,
+            "pv_array_id": self._array_id,
+            "pv_array_name": target.name
+            if self._array_id != "total"
+            else self.coordinator.entry.title,
+            "pv_array_count": len(self.coordinator.arrays),
+            "forecast_format": [
+                "datetime",
+                "safe_pv_power_w" if safe else "pv_power_w",
+            ],
+        }
+        if not (view := target.view):
+            return metadata
         factor = target.config.safe_forecast_factor if safe else 1
 
         def kwh(value):
@@ -146,9 +193,6 @@ class ForecastSensor(CoordinatorEntity[PvForecastCoordinator], SensorEntity):
             if view.peak_time and factor > 0
             else None,
             "interval_minutes": 15,
-            "forecast_format": [
-                "datetime",
-                "safe_pv_power_w" if safe else "pv_power_w",
-            ],
+            **metadata,
             "forecast": target.series[int(safe)],
         }

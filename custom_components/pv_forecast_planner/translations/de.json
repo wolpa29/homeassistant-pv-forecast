@@ -1,14 +1,15 @@
 {
-  "title": "PV Forecast Planner",
+  "title": "PV Forecast",
   "config": {
     "step": {
       "user": {
         "title": "Deine Photovoltaikanlage",
         "description": "Der Standort wird für die Wetterabfrage an Open-Meteo übermittelt. Die Berechnung läuft in Home Assistant.",
         "data": {
-          "name": "Name",
+          "name": "Name des Standorts",
           "location": "Standort",
           "timezone": "Zeitzone der Anlage",
+          "array_name": "Name der ersten PV-Anlage",
           "panel_azimuth_deg": "Ausrichtung",
           "panel_tilt_deg": "Neigung",
           "model_source": "Prognosemodell"
@@ -16,19 +17,21 @@
         "data_description": {
           "panel_azimuth_deg": "0° Nord · 90° Ost · 180° Süd · 270° West",
           "panel_tilt_deg": "0° flach · 90° senkrecht",
-          "timezone": "Zum Beispiel Europe/Vienna"
+          "timezone": "Zum Beispiel Europe/Vienna",
+          "array_name": "Zum Beispiel Dach. Weitere Anlagen wie einen Carport kannst du später hinzufügen."
         }
       },
       "model": {
         "title": "Modell einrichten",
         "data": {
-          "system_peak_w": "Spitzenleistung deiner Anlage",
+          "system_peak_w": "Spitzenleistung dieser PV-Anlage",
           "model_dir": "Ordner mit model.json und features.json"
         },
         "data_description": {
-          "system_peak_w": "Das Beispielmodell wurde an einer anderen Anlage mit 8.960 W Spitze trainiert. Die Skalierung ist eine Näherung. Prüfe sie vor einer automatischen Steuerung.",
+          "system_peak_w": "Gib nur die Leistung dieser Anlage in Watt ein. Das Beispielmodell skaliert die Prognose einer Anlage mit 8.960 W.",
           "model_dir": "Absoluter Pfad im Home-Assistant-System. Die beiden Dateien werden lokal geprüft."
-        }
+        },
+        "description": "Verwende ein Modell, das nur die erste Anlage abbildet. Ein Modell für den gesamten Standort würde weitere Anlagen doppelt zählen."
       },
       "forecast": {
         "title": "Prognose und Aktualisierung",
@@ -52,7 +55,8 @@
       "invalid_model_name": "Bitte eine gültige Open-Meteo-Modellkennung wählen.",
       "absolute_path": "Ein absoluter Pfad ist erforderlich.",
       "invalid_geometry": "Prüfe Standort und Winkel.",
-      "invalid_timezone": "Diese Zeitzone ist unbekannt."
+      "invalid_timezone": "Diese Zeitzone ist unbekannt.",
+      "duplicate_name": "Dieser Name ist bereits vergeben. Wähle einen anderen Namen."
     },
     "abort": {
       "already_configured": "Diese Anlage ist bereits eingerichtet."
@@ -72,6 +76,7 @@
         "data": {
           "location": "Standort",
           "timezone": "Zeitzone der Anlage",
+          "array_name": "Name der ersten PV-Anlage",
           "panel_azimuth_deg": "Ausrichtung",
           "panel_tilt_deg": "Neigung",
           "model_source": "Prognosemodell"
@@ -79,7 +84,8 @@
         "data_description": {
           "panel_azimuth_deg": "0° Nord · 90° Ost · 180° Süd · 270° West",
           "panel_tilt_deg": "0° flach · 90° senkrecht",
-          "timezone": "Zum Beispiel Europe/Vienna"
+          "timezone": "Zum Beispiel Europe/Vienna",
+          "array_name": "Zum Beispiel Dach. Weitere Anlagen wie einen Carport kannst du später hinzufügen."
         }
       },
       "forecast": {
@@ -100,13 +106,14 @@
       "model": {
         "title": "Modell einrichten",
         "data": {
-          "system_peak_w": "Spitzenleistung deiner Anlage",
+          "system_peak_w": "Spitzenleistung dieser PV-Anlage",
           "model_dir": "Ordner mit model.json und features.json"
         },
         "data_description": {
-          "system_peak_w": "Das Beispielmodell wurde an einer anderen Anlage mit 8.960 W Spitze trainiert. Die Skalierung ist eine Näherung. Prüfe sie vor einer automatischen Steuerung.",
+          "system_peak_w": "Gib nur die Leistung dieser Anlage in Watt ein. Das Beispielmodell skaliert die Prognose einer Anlage mit 8.960 W.",
           "model_dir": "Absoluter Pfad im Home-Assistant-System. Die beiden Dateien werden lokal geprüft."
-        }
+        },
+        "description": "Verwende ein Modell, das nur die erste Anlage abbildet. Ein Modell für den gesamten Standort würde weitere Anlagen doppelt zählen."
       }
     },
     "error": {
@@ -115,7 +122,69 @@
       "invalid_model_name": "Bitte eine gültige Open-Meteo-Modellkennung wählen.",
       "absolute_path": "Ein absoluter Pfad ist erforderlich.",
       "invalid_geometry": "Prüfe Standort und Winkel.",
-      "invalid_timezone": "Diese Zeitzone ist unbekannt."
+      "invalid_timezone": "Diese Zeitzone ist unbekannt.",
+      "duplicate_name": "Dieser Name ist bereits vergeben. Wähle einen anderen Namen."
+    }
+  },
+  "config_subentries": {
+    "array": {
+      "entry_type": "PV-Anlage",
+      "initiate_flow": {
+        "user": "PV-Anlage hinzufügen",
+        "reconfigure": "PV-Anlage bearbeiten"
+      },
+      "step": {
+        "user": {
+          "title": "PV-Anlage hinzufügen",
+          "description": "Wähle die Ausrichtung dieser Anlage. Standort und Wetterdaten teilt sie mit der ersten Anlage.",
+          "data": {
+            "array_name": "Name der PV-Anlage",
+            "panel_azimuth_deg": "Ausrichtung",
+            "panel_tilt_deg": "Neigung",
+            "model_source": "Prognosemodell"
+          },
+          "data_description": {
+            "panel_azimuth_deg": "0° Nord · 90° Ost · 180° Süd · 270° West",
+            "panel_tilt_deg": "0° flach · 90° senkrecht"
+          }
+        },
+        "reconfigure": {
+          "title": "PV-Anlage bearbeiten",
+          "description": "Wähle die Ausrichtung dieser Anlage. Standort und Wetterdaten teilt sie mit der ersten Anlage.",
+          "data": {
+            "array_name": "Name der PV-Anlage",
+            "panel_azimuth_deg": "Ausrichtung",
+            "panel_tilt_deg": "Neigung",
+            "model_source": "Prognosemodell"
+          },
+          "data_description": {
+            "panel_azimuth_deg": "0° Nord · 90° Ost · 180° Süd · 270° West",
+            "panel_tilt_deg": "0° flach · 90° senkrecht"
+          }
+        },
+        "model": {
+          "title": "Modell einrichten",
+          "data": {
+            "system_peak_w": "Spitzenleistung dieser PV-Anlage",
+            "model_dir": "Ordner mit model.json und features.json"
+          },
+          "data_description": {
+            "system_peak_w": "Gib nur die Leistung dieser Anlage in Watt ein. Das Beispielmodell skaliert die Prognose einer Anlage mit 8.960 W.",
+            "model_dir": "Absoluter Pfad im Home-Assistant-System. Die beiden Dateien werden lokal geprüft."
+          },
+          "description": "Nutze ein Modell nur für diese Anlage. Ihre Prognose wird zur Gesamtprognose addiert."
+        }
+      },
+      "error": {
+        "invalid_name": "Bitte einen Namen eingeben.",
+        "invalid_model": "Das Modell lässt sich nicht laden. Prüfe Ordner, Dateien und Modellformat.",
+        "absolute_path": "Ein absoluter Pfad ist erforderlich.",
+        "invalid_geometry": "Prüfe Standort und Winkel.",
+        "duplicate_name": "Dieser Name ist bereits vergeben. Wähle einen anderen Namen."
+      },
+      "abort": {
+        "array_removed": "Diese PV-Anlage wurde bereits entfernt."
+      }
     }
   },
   "selector": {
@@ -129,10 +198,10 @@
   "entity": {
     "sensor": {
       "forecast_power": {
-        "name": "PV-Prognose"
+        "name": "Leistung"
       },
       "safe_forecast_power": {
-        "name": "Vorsichtige PV-Prognose"
+        "name": "Vorsichtige Prognoseleistung"
       },
       "energy_today_remaining": {
         "name": "Heute verbleibend"
@@ -172,18 +241,27 @@
     },
     "get_forecast": {
       "name": "Prognose abrufen",
-      "description": "Beide Prognosen mit UTC-Zeitstempeln und Leistung in Watt zurückgeben."
+      "description": "Beide Prognosen mit UTC-Zeitstempeln und Leistung in Watt zurückgeben.",
+      "fields": {
+        "entity_id": {
+          "name": "Sensor einer Anlage",
+          "description": "Optional einen Sensor einer Anlage auswählen. Ohne Auswahl erhältst du die Summe aller Anlagen."
+        }
+      }
     }
   },
   "exceptions": {
     "not_loaded": {
-      "message": "PV Forecast Planner ist nicht geladen."
+      "message": "PV Forecast ist nicht geladen."
     },
     "no_forecast": {
       "message": "Bitte zuerst eine aktuelle Prognose abrufen."
     },
     "refresh_failed": {
       "message": "Keine neue Prognose. Prüfe Netzwerk, Wetterdaten und Modell."
+    },
+    "unknown_sensor": {
+      "message": "Wähle einen Sensor dieser PV-Integration."
     }
   }
 }

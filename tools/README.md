@@ -77,7 +77,7 @@ The chronological split is 70% training, 15% validation and 15% testing. In `mod
 ## 4. Use it in Home Assistant
 
 1. Copy **model.json** and **features.json** together from `models/pv_forecast_xgboost/` to a new folder such as `/config/pv_forecast_planner/models/roof/`.
-2. Open **PV Forecast Planner → Configure → Site and model → Load my own model**. Enter the folder path and match your site, time zone and panel angles.
+2. Open **PV Forecast → Configure → Site and model → Load my own model**. Enter the folder path and match your site, time zone and panel angles.
 3. Under **Forecast and refresh**, select the same secondary weather model.
 
 Historical scores can't predict day-ahead accuracy. Save today's forecast for tomorrow and compare it with tomorrow's readings. More on [weather files and timing](../docs/model.md).

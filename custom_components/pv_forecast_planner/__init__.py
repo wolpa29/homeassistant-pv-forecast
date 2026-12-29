@@ -1,4 +1,4 @@
-"""PV Forecast Planner."""
+"""PV Forecast."""
 
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
@@ -6,7 +6,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN
+from .const import DEFAULT_NAME, DOMAIN
 from .coordinator import PvEntry, PvForecastCoordinator, cache_store
 from .frontend import async_register_card
 from .services import async_setup_services
@@ -23,6 +23,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: PvEntry) -> bool:
+    # Only replace the previous default label, leaving custom names and all
+    # registry identifiers intact. The original domain remains the API.
+    if entry.title == "PV Forecast Planner":
+        hass.config_entries.async_update_entry(entry, title=DEFAULT_NAME)
     coordinator = entry.runtime_data = PvForecastCoordinator(hass, entry)
     await coordinator.async_prepare()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

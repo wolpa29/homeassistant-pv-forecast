@@ -4,3 +4,10 @@ update_forecast:
 get_forecast:
   name: Read solar forecast
   description: Return the current and conservative power series in watts with UTC interval starts.
+  fields:
+    entity_id:
+      selector:
+        entity:
+          filter:
+            - integration: pv_forecast_planner
+              domain: sensor

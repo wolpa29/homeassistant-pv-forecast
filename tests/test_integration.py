@@ -17,7 +17,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import translation
 
 DOMAIN = "pv_forecast_planner"
-POWER = f"sensor.{DOMAIN}_forecast_power"
+POWER = "sensor.pv_forecast_power"
 PLAN = f"sensor.{DOMAIN}_load_plan"
 
 

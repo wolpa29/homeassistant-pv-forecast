@@ -21,8 +21,11 @@ async def async_get_solar_forecast(
     ):
         return None
     target = entry.runtime_data
-    if not window(
-        target.data, dt_util.utcnow(), target.zone, target.config.forecast_days
+    now = dt_util.utcnow()
+    if (
+        not target.expires_at
+        or now >= target.expires_at
+        or not window(target.data, now, target.zone, target.config.forecast_days)
     ):
         return None
     return {

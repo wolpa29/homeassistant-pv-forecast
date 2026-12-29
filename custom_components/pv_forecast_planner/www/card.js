@@ -1,31 +1,77 @@
-/** PV Forecast Planner · standalone dashboard card. No network or device actions. */
+/** PV Forecast · standalone dashboard card. No network or device actions. */
 (() => {
+  // Keep the original Lovelace type so existing dashboards work after the rename.
   const tag = "pv-forecast-planner-card";
-  const cardName = "PV Forecast Planner";
+  const cardName = "PV Forecast";
   const cardDescription = document.documentElement.lang.startsWith("de")
-    ? "PV-Leistung, Tageserträge und vorsichtige Prognose."
-    : "Solar power, daily energy and conservative forecast.";
+    ? "Solarleistung und Ertrag für alle PV-Anlagen zusammen oder einzeln."
+    : "Solar power and energy for all your arrays together or individually.";
   const optional = ["safe_entity"];
   const labels = {
     entity: ["PV-Prognose", "PV forecast"],
     safe_entity: ["Vorsichtige Prognose", "Conservative forecast"],
   };
+  const powerType = (state) => state?.attributes?.forecast_format?.[1];
+  const sameArray = (a, b) =>
+    a.pv_site_id === b.pv_site_id && a.pv_array_id === b.pv_array_id;
+
   function defaults(hass) {
-    const sensor = (key) =>
-      Object.values(hass.states).find(
-        (s) => s.entity_id.startsWith("sensor.") && s.attributes.forecast_format?.[1] === key,
-      )?.entity_id;
-    const safe = sensor("safe_pv_power_w");
+    const sensors = Object.values(hass.states).filter((s) => s.entity_id.startsWith("sensor."));
+    const forecasts = sensors.filter((s) => powerType(s) === "pv_power_w");
+    const main = forecasts.find((s) => s.attributes.pv_array_id === "total") || forecasts[0];
+    const fallback = hass.states["sensor.pv_forecast_planner_forecast_power"]
+      ? "sensor.pv_forecast_planner_forecast_power"
+      : "sensor.pv_forecast_power";
+    const safe = main && sensors.find(
+      (s) => powerType(s) === "safe_pv_power_w" && sameArray(main.attributes, s.attributes),
+    );
     return {
-      entity: sensor("pv_power_w") || "sensor.pv_forecast_planner_forecast_power",
-      ...(safe ? { safe_entity: safe } : {}),
+      entity: main?.entity_id || fallback,
+      ...(safe ? { safe_entity: safe.entity_id } : {}),
     };
   }
 
+  // Discover siblings by stable site and array IDs, not user-editable entity names.
+  function siteArrays(states, config, previous, t) {
+    const base = states[config.entity];
+    if (!base) return [];
+    const unavailable = (state) => state && !valid(state.state) && !state.attributes?.pv_site_id;
+    const site = unavailable(base)
+      ? previous?.find((a) => a.entity === config.entity)?.site
+      : base.attributes?.pv_site_id;
+    if (!site || (!unavailable(base) &&
+      (!(base.attributes.pv_array_count > 1) || powerType(base) !== "pv_power_w"))) return [];
+    const arrays = new Map();
+    // HA can omit attributes while unavailable. Keep only the identity so a
+    // selected roof never silently shows a different array's power.
+    for (const item of previous || []) {
+      if (item.site === site && unavailable(states[item.entity]))
+        arrays.set(item.id, { ...item, safe_entity: undefined });
+    }
+    for (const sensor of Object.values(states)) {
+      const { pv_site_id, pv_array_id: id, pv_array_name: name } = sensor.attributes || {};
+      if (pv_site_id !== site || !id || !sensor.entity_id.startsWith("sensor.")) continue;
+      const type = powerType(sensor);
+      if (type !== "pv_power_w" && type !== "safe_pv_power_w") continue;
+      if (!arrays.has(id))
+        arrays.set(id, { id, site, label: id === "total" ? t("Gesamt", "Total") : String(name || id) });
+      const item = arrays.get(id);
+      if (type === "pv_power_w") item.entity = sensor.entity_id;
+      else if (config.safe_entity) item.safe_entity = sensor.entity_id;
+    }
+    const order = (id) => (id === "total" ? 0 : id === "primary" ? 1 : 2);
+    return [...arrays.values()]
+      .filter((array) => array.entity)
+      .sort((a, b) => order(a.id) - order(b.id) || a.label.localeCompare(b.label));
+  }
+
   function describe({ attrs, hass, config, t, when, number, now, stat }) {
-    const safe = hass.states[config.safe_entity]?.attributes;
+    const referenceSensor = hass.states[config.safe_entity];
+    const safe = referenceSensor?.attributes;
     const lower = new Map(
-      safe && safe.generated_at === attrs.generated_at ? points(safe.forecast, 1000) : [],
+      safe && valid(referenceSensor.state) && sameArray(attrs, safe) &&
+        safe.generated_at === attrs.generated_at && !(Date.parse(safe.expires_at) <= now)
+        ? points(safe.forecast, 1000) : [],
     );
     const step = HOUR / 4;
     const curve = points(attrs.forecast, 1000).filter(([time]) => time + step > now);
@@ -114,7 +160,7 @@
       font-variant-numeric:tabular-nums;line-height:1.35;--warn:#a45410;--ok:#208769}
     ha-card.dark {--warn:#ffc078;--ok:#5bd1a3}
     button {border:0;background:none;color:inherit;font:inherit;cursor:pointer;margin:0;padding:0}
-    button:focus-visible, .plot:focus-visible {outline:2px solid var(--primary-color,#178cd2);outline-offset:3px}
+    button:focus-visible, select:focus-visible, .plot:focus-visible {outline:2px solid var(--primary-color,#178cd2);outline-offset:3px}
     .head,.reading,.key,.foot,.switcher,.hint,.title,.value {display:flex;align-items:center}
     .head,.reading,.foot,.hint {justify-content:space-between}
     .head {gap:12px;width:100%;text-align:left;border-radius:10px}
@@ -130,6 +176,16 @@
     .warning .sub::before {background:var(--warn)}
     .more {flex:none;color:var(--muted);width:20px;height:20px}
     .head:hover .more {color:var(--ink)}
+    .arrays {display:flex;align-items:center;gap:6px;margin:16px 0 -2px}
+    .arrays button,.arrays select {min-width:0;min-height:34px;border-radius:10px;font:inherit;
+      font-size:13px;font-weight:550;padding:6px 10px;color:var(--muted);background:var(--soft)}
+    .arrays button {flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .arrays button:hover {color:var(--ink)}
+    .arrays [aria-pressed=true] {background:color-mix(in srgb,var(--accent) 16%,transparent);
+      box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 46%,transparent);color:var(--ink)}
+    .arrays label {color:var(--muted);font-size:13px;margin-inline-end:5px}
+    .arrays select {flex:1;cursor:pointer;border:none;color:inherit;text-overflow:ellipsis}
+    .arrays option {background:var(--surface);color:var(--primary-text-color,inherit)}
     .reading {gap:8px;margin:18px 0 12px}
     .value {align-items:baseline;font-size:clamp(32px,9cqw,42px);font-weight:550;letter-spacing:-1.6px;line-height:1.1}
     .value small {font-size:18px;font-weight:450;margin-inline-start:6px;letter-spacing:0;color:var(--muted)}
@@ -160,6 +216,7 @@
     .empty {display:grid;place-content:center;min-height:160px;color:var(--muted);padding:0 12px;text-align:center}
     @container (max-width:365px) {
       ha-card {padding:15px}
+      .arrays button {padding:7px 4px;font-size:12px}
       .switcher button {min-width:39px;padding:8px 6px}
       .key {gap:9px;font-size:11px}
       .label {font-size:11px}
@@ -190,7 +247,7 @@
       return { columns: 12, min_columns: 6, rows: "auto" };
     }
     getCardSize() {
-      return 8;
+      return this.arrays?.length > 1 ? 9 : 8;
     }
     constructor() {
       super();
@@ -210,32 +267,82 @@
       }
       this.config = { ...config };
       this.range = undefined;
+      this.arrayId = undefined;
+      this.arrays = [];
       this.draw();
     }
     set hass(hass) {
-      const keys = ["entity", ...optional];
       const next = [
         hass.locale?.language,
         hass.locale?.time_zone,
         hass.config?.time_zone,
         hass.themes?.darkMode,
         Math.floor(Date.now() / 60000),
-        ...keys.map((k) => hass.states[this.config?.[k]]),
+        hass.states[this.config?.entity],
+        hass.states[this.config?.safe_entity],
       ];
       this._hass = hass;
-      if (next.some((value, i) => value !== this.inputs?.[i])) {
+      if (next.some((value, i) => value !== this.inputs?.[i]) ||
+          this.watched?.some((state) => state !== hass.states[state.entity_id])) {
         this.inputs = next;
         this.draw();
       }
     }
+    arrayPicker(active, t) {
+      if (this.arrays.length < 2) return "";
+      const label = t("PV-Anlage", "Solar array");
+      const available = (this.clientWidth - 44) / this.arrays.length;
+      if (this.arrays.length > 4 || this.arrays.some(({ label }) => label.length * 7 + 20 > available)) {
+        return `<div class="arrays">
+          <label for="array">${label}</label>
+          <select id="array" data-focus="array">
+            ${this.arrays.map((a, i) => `<option value="${i}" ${a === active ? "selected" : ""}>${html(a.label)}</option>`).join("")}
+          </select>
+        </div>`;
+      }
+      return `<div class="arrays" role="group" aria-label="${label}">
+        ${this.arrays.map((a, i) => `<button data-focus="array${i}" title="${html(a.label)}"
+          aria-pressed="${a === active}">${html(a.label)}</button>`).join("")}
+      </div>`;
+    }
+    bindArrays() {
+      const root = this.shadowRoot;
+      const choose = (index) => {
+        this.arrayId = this.arrays[index].id;
+        this.draw();
+      };
+      const select = root.querySelector(".arrays select");
+      if (select) select.onchange = () => choose(select.selectedIndex);
+      const buttons = root.querySelectorAll(".arrays button");
+      buttons.forEach((button, i) => {
+        button.onclick = () => choose(i);
+        button.onkeydown = (event) => {
+          const next = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: buttons.length - 1 };
+          if (!Object.hasOwn(next, event.key)) return;
+          event.preventDefault();
+          const index = (next[event.key] + buttons.length) % buttons.length;
+          buttons[index].focus({ preventScroll: true });
+          choose(index);
+        };
+      });
+    }
     draw() {
-      const hass = this._hass,
-        config = this.config;
-      if (!hass || !config || !this.isConnected || !this.clientWidth) return;
+      const hass = this._hass;
+      if (!hass || !this.config || !this.isConnected || !this.clientWidth) return;
       const root = this.shadowRoot;
       const focused = root.activeElement?.dataset.focus;
       const lang = hass.locale?.language || hass.language || navigator.language;
       const t = (de, en) => (lang.startsWith("de") ? de : en);
+      this.arrays = siteArrays(hass.states, this.config, this.arrays, t);
+      this.watched = this.arrays.flatMap(
+        (a) => [hass.states[a.entity], hass.states[a.safe_entity]].filter(Boolean),
+      );
+      const active = this.arrays.find((a) => a.id === this.arrayId) ||
+        this.arrays.find((a) => a.entity === this.config.entity);
+      this.arrayId = active?.id;
+      const config = active
+        ? { ...this.config, entity: active.entity, safe_entity: active.safe_entity }
+        : this.config;
       const zone = hass.locale?.time_zone === "local" ? undefined : hass.config?.time_zone;
       const clock = new Intl.DateTimeFormat(lang, {
         timeZone: zone,
@@ -268,6 +375,8 @@
         attrs = entity?.attributes || {};
       const model = describe({ attrs, entity, hass, config, t, when, number, now, stat, calendar });
       const { title, rows, status, warning, icon, unit, value, footer, note, legend, colors } = model;
+      const heading = active && active.id !== "total"
+        ? `${active.label} · ${config.name || title}` : config.name || title;
       const available = rows.length > 1 && valid(entity?.state);
       const duration = available ? (rows.at(-1)[0] - rows[0][0]) / HOUR : 0;
       const ranges = model.ranges.filter((h) => h < duration - 0.25);
@@ -285,13 +394,14 @@
           );
       root.innerHTML = `<style>${css}${colors}</style>
         <ha-card class="${hass.themes?.darkMode ? "dark" : ""} ${!available || warning ? "warning" : ""}">
-          <button class="head" data-focus="details" aria-label="${html(t("Mehr Infos", "More info"))}">
+          <button class="head" data-focus="details" aria-label="${html(t("Mehr Infos", "More info") + (active ? " · " + active.label : ""))}">
             <span class="icon">${icon}</span>
-            <span class="title"><span class="name">${html(config.name || title)}</span>
+            <span class="title"><span class="name">${html(heading)}</span>
               <span class="sub">${html(available ? status : t("Nicht verfügbar", "Unavailable"))}</span>
             </span>
             <svg class="more" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 6 6 6-6 6"/></svg>
           </button>
+          ${this.arrayPicker(active, t)}
           ${
             available
               ? `<div class="reading"><div class="value">${html(value)}<small>${unit}</small></div>
@@ -306,6 +416,7 @@
               : `<div class="empty">${message}</div>`
           }
         </ha-card>`;
+      this.bindArrays();
       root.querySelector(".head").onclick = () =>
         this.dispatchEvent(
           new CustomEvent("hass-more-info", {

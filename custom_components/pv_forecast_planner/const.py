@@ -1,10 +1,13 @@
-"""Constants for PV Forecast Planner."""
+"""Constants for PV Forecast."""
 
 from __future__ import annotations
 
 DOMAIN = "pv_forecast_planner"
 
-DEFAULT_NAME = "PV Forecast Planner"
+DEFAULT_NAME = "PV Forecast"
+DEFAULT_ARRAY_NAME = "PV 1"
+CONF_ARRAY_NAME = "array_name"
+SUBENTRY_ARRAY = "array"
 DEFAULT_PANEL_AZIMUTH_DEG = 180.0
 DEFAULT_PANEL_TILT_DEG = 35.0
 DEFAULT_FORECAST_DAYS = 2
