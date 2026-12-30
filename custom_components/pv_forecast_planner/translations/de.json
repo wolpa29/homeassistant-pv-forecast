@@ -59,14 +59,12 @@
         "data": {
           "forecast_days": "Kalendertage ab heute",
           "refresh_hours": "Wetter aktualisieren alle",
-          "secondary_forecast_model": "Zweites Wettermodell",
-          "influx_entry_id": "Quelle für 5-Minuten-Werte"
+          "secondary_forecast_model": "Zweites Wettermodell"
         },
         "data_description": {
           "forecast_days": "Zwei Tage umfassen heute und morgen. Bis zu sieben Tage sind möglich. Die Prognose endet früher, wenn Wetterwerte fehlen.",
           "refresh_hours": "0 für eigene Automationen. Fehlt beim Start eine gültige Prognose, wird sie einmal abgerufen.",
-          "secondary_forecast_model": "Wähle ein Modell für deine Region. Bei einem trainierten Modell muss es zum Training passen. Das Beispiel nutzt ICON-EU.",
-          "influx_entry_id": "Home Assistant Recorder ist die Voreinstellung für alle Anlagen. Wähle InfluxDB, wenn deine PV-Sensoren dort gespeichert sind und der Zugang Leserechte hat. Fehlen Daten, springt der Recorder ein."
+          "secondary_forecast_model": "Wähle ein Modell für deine Region. Bei einem trainierten Modell muss es zum Training passen. Das Beispiel nutzt ICON-EU."
         }
       },
       "statistics": {
@@ -88,7 +86,6 @@
       "duplicate_name": "Dieser Name ist bereits vergeben. Wähle einen anderen Namen.",
       "invalid_production": "Wähle einen aktiven Sensor für die tatsächliche PV-Leistung in W oder kW.",
       "duplicate_production": "Eine andere Anlage verwendet diesen Sensor bereits. Wähle einen eigenen Sensor oder lass das Feld leer.",
-      "influx_unavailable": "InfluxDB ist nicht mehr verfügbar. Wähle den Recorder oder versuche es später erneut.",
       "incomplete_second_plane": "Trage Leistung, Ausrichtung und Neigung der zweiten Dachfläche ein oder leere alle drei Felder.",
       "invalid_second_peak": "Die Leistung der zweiten Fläche muss kleiner als die gesamte Modulleistung sein."
     },
@@ -101,7 +98,8 @@
       "init": {
         "menu_options": {
           "forecast": "Prognose und Aktualisierung",
-          "site": "Standort und Modell"
+          "site": "Standort und Modell",
+          "influx": "InfluxDB"
         }
       },
       "site": {
@@ -128,14 +126,12 @@
         "data": {
           "forecast_days": "Kalendertage ab heute",
           "refresh_hours": "Wetter aktualisieren alle",
-          "secondary_forecast_model": "Zweites Wettermodell",
-          "influx_entry_id": "Quelle für 5-Minuten-Werte"
+          "secondary_forecast_model": "Zweites Wettermodell"
         },
         "data_description": {
           "forecast_days": "Zwei Tage umfassen heute und morgen. Bis zu sieben Tage sind möglich. Die Prognose endet früher, wenn Wetterwerte fehlen.",
           "refresh_hours": "0 für eigene Automationen. Fehlt beim Start eine gültige Prognose, wird sie einmal abgerufen.",
-          "secondary_forecast_model": "Wähle ein Modell für deine Region. Bei einem trainierten Modell muss es zum Training passen. Das Beispiel nutzt ICON-EU.",
-          "influx_entry_id": "Home Assistant Recorder ist die Voreinstellung für alle Anlagen. Wähle InfluxDB, wenn deine PV-Sensoren dort gespeichert sind und der Zugang Leserechte hat. Fehlen Daten, springt der Recorder ein."
+          "secondary_forecast_model": "Wähle ein Modell für deine Region. Bei einem trainierten Modell muss es zum Training passen. Das Beispiel nutzt ICON-EU."
         }
       },
       "model": {
@@ -177,6 +173,47 @@
           "model": "Sensor ändern",
           "keep_sensor": "Sensor trotzdem verwenden"
         }
+      },
+      "influx": {
+        "title": "InfluxDB",
+        "description": "Der Recorder reicht für die meisten Anlagen aus. InfluxDB kann zusätzlich 5-Minuten-Werte für alle lernenden Anlagen liefern. Mit „Nur Recorder“ löschst du den InfluxDB-Zugang aus PV Forecast.",
+        "data": {
+          "influx_source": "Datenquelle"
+        }
+      },
+      "influx_v1": {
+        "title": "InfluxDB 1.x",
+        "description": "Verwende einen eigenen Benutzer mit Leserechten für diese Datenbank. Gib das Passwort bei jeder Änderung neu ein.",
+        "data": {
+          "url": "Server-URL",
+          "database": "Datenbank",
+          "username": "Benutzername",
+          "password": "Passwort",
+          "measurement": "Measurement (Messreihe)",
+          "unit_column": "Einheit filtern"
+        },
+        "data_description": {
+          "url": "Gib Protokoll und Port an, meist 8086. Nutze möglichst HTTPS und gib Zugangsdaten separat ein.",
+          "measurement": "Leer lassen für W oder kW je nach Leistungssensor. Bei einer eigenen Messreihe trage ihren Namen ein.",
+          "unit_column": "Ohne Filter müssen die Messwerte dieselbe Einheit wie der Sensor haben. Bei gemischten Einheiten wähle das passende Tag oder Feld."
+        }
+      },
+      "influx_v2": {
+        "title": "InfluxDB 2.x",
+        "description": "Verwende ein eigenes API-Token mit Leserechten für diesen Bucket. Gib das Token bei jeder Änderung neu ein.",
+        "data": {
+          "url": "Server-URL",
+          "org": "Organisation",
+          "bucket": "Bucket",
+          "token": "API-Token",
+          "measurement": "Measurement (Messreihe)",
+          "unit_column": "Einheit filtern"
+        },
+        "data_description": {
+          "url": "Gib Protokoll und Port an, meist 8086. Nutze möglichst HTTPS und gib Zugangsdaten separat ein.",
+          "measurement": "Leer lassen für W oder kW je nach Leistungssensor. Bei einer eigenen Messreihe trage ihren Namen ein.",
+          "unit_column": "Ohne Filter müssen die Messwerte dieselbe Einheit wie der Sensor haben. Bei gemischten Einheiten wähle das passende Tag oder Feld."
+        }
       }
     },
     "error": {
@@ -189,9 +226,12 @@
       "duplicate_name": "Dieser Name ist bereits vergeben. Wähle einen anderen Namen.",
       "invalid_production": "Wähle einen aktiven Sensor für die tatsächliche PV-Leistung in W oder kW.",
       "duplicate_production": "Eine andere Anlage verwendet diesen Sensor bereits. Wähle einen eigenen Sensor oder lass das Feld leer.",
-      "influx_unavailable": "InfluxDB ist nicht mehr verfügbar. Wähle den Recorder oder versuche es später erneut.",
       "incomplete_second_plane": "Trage Leistung, Ausrichtung und Neigung der zweiten Dachfläche ein oder leere alle drei Felder.",
-      "invalid_second_peak": "Die Leistung der zweiten Fläche muss kleiner als die gesamte Modulleistung sein."
+      "invalid_second_peak": "Die Leistung der zweiten Fläche muss kleiner als die gesamte Modulleistung sein.",
+      "invalid_url": "Prüfe die Server-URL und entferne Zugangsdaten und Abfrageparameter.",
+      "invalid_influx": "Prüfe die Daten für die Verbindung und den Namen der Messreihe.",
+      "invalid_auth": "Anmeldung fehlgeschlagen oder keine Leserechte. Prüfe die Zugangsdaten und Berechtigungen.",
+      "cannot_connect": "InfluxDB ist nicht erreichbar. Prüfe die Server-URL und die Netzwerkverbindung."
     }
   },
   "config_subentries": {
@@ -295,6 +335,20 @@
         "adaptive": "Aus meiner PV-Erzeugung lernen (empfohlen)",
         "example": "Beispielmodell anpassen",
         "local": "Eigenes Modell laden"
+      }
+    },
+    "influx_source": {
+      "options": {
+        "recorder": "Nur Recorder",
+        "v1": "InfluxDB 1.x",
+        "v2": "InfluxDB 2.x"
+      }
+    },
+    "unit_column": {
+      "options": {
+        "none": "Kein Filter",
+        "unit_of_measurement": "Tag · unit_of_measurement",
+        "unit_of_measurement_str": "Feld · unit_of_measurement_str"
       }
     }
   },

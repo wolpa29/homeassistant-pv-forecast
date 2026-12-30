@@ -19,7 +19,7 @@ Wähle **Installieren** und verbinde bei Bedarf GitHub. Du kannst auch unter **E
 
 Starte Home Assistant neu. Falls sich die Einrichtung nicht öffnet, gehe zu **Einstellungen → Geräte & Dienste → Integration hinzufügen → PV Forecast**.
 
-**Schon installiert?** Behalte deinen Eintrag. Falls du die zweite, vorsichtige Prognose verwendet hast, stelle diese Automationen vor dem Update auf die normale Prognoseleistung um. Lies vor dem Update die [Hinweise für bestehende Anlagen](reference.md#updating), besonders wenn du noch den früheren Planer nutzt.
+**Schon installiert?** Behalte deinen Eintrag. Hast du InfluxDB schon vor 0.9.2 genutzt, [richte den Lesezugang einmal neu ein](model.de.md#influxdb-optional). Der Recorder läuft weiter. Nutzt du noch den alten Planer oder die zweite Prognose? Lies zuerst die [Hinweise zum Update](reference.md#updating).
 
 ## 2. Anlagen einrichten
 
@@ -39,9 +39,16 @@ Unter **Konfigurieren → Prognose und Aktualisierung** wählst du **1 bis 7 Kal
 
 ## 3. Home Assistant lernen lassen
 
-Wähle unter **Konfigurieren → Standort und Modell** die gemessene Wechselstromleistung des Wechselrichters in **W oder kW**. Das Modell nutzt vorhandene Stundenwerte des Recorders und lernt aus abgeschlossenen Tagen. Falls du schon [InfluxDB nutzt](model.de.md#influxdb-optional), kannst du diese Daten ergänzen.
+Wähle unter **Konfigurieren → Standort und Modell** die gemessene Wechselstromleistung des Wechselrichters in **W oder kW**. Das Modell nutzt die Stundenwerte des Recorders und lernt aus abgeschlossenen Tagen.
 
 Erscheint **Aufzeichnung prüfen**, sieh nach, ob der Recorder den Sensor erfasst und seine Zustandsklasse `measurement` ist. Du kannst den Sensor trotzdem verwenden oder das Feld für eine Prognose ohne Messwerte leer lassen.
+
+**Optional · Fünfminutenwerte aus InfluxDB**
+
+- **InfluxDB 2.x** · Behalte deinen Benutzer. Erstelle unter **Load Data → API Tokens** ein eigenes Token für PV Forecast. Wähle nur **Read** für den Bucket mit deinen PV-Daten.
+- **InfluxDB 1.x** · Lege einen Benutzer mit Leserechten nur für die PV-Datenbank an.
+
+Öffne **PV Forecast → Konfigurieren → InfluxDB**, wähle die Version und gib die Server-URL ein. Bei 2.x ergänzt du Organisation, Bucket und Token. [Zur Anleitung](model.de.md#influxdb-optional)
 
 ## 4. Eine Karte hinzufügen
 

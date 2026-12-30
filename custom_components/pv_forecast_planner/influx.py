@@ -1,35 +1,45 @@
 # Copyright © 2026 Paul Wolfmajer
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Optional read-only access to the power series exported by HA's InfluxDB entry."""
+"""Read five-minute power means using only PV Forecast's own InfluxDB options."""
 
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
+import json
 import logging
 import math
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from time import monotonic
 from typing import NamedTuple
 
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.const import (
-    ATTR_UNIT_OF_MEASUREMENT,
-    EVENT_STATE_CHANGED,
-    UnitOfPower,
-)
-from homeassistant.core import Event, HomeAssistant, State
-from homeassistant.exceptions import HomeAssistantError
+import aiohttp
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfPower
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
+from yarl import URL
 
 _LOGGER = logging.getLogger(__name__)
 _STEP = timedelta(minutes=5)
 _CHUNK = timedelta(days=14)
 _MAX_SPAN = timedelta(days=367)
 _BUDGET = 45
+_MAX_BYTES = 2 * 1024 * 1024
 _NAME = re.compile(r"[\w .:/-]{1,128}")
 _UNITS = {UnitOfPower.WATT: 1.0, UnitOfPower.KILO_WATT: 1000.0}
+_CONNECTION_ERRORS = (
+    aiohttp.ClientError,
+    OSError,
+    ValueError,
+    LookupError,
+    TypeError,
+    csv.Error,
+    OverflowError,
+)
 
 
 class _Series(NamedTuple):
@@ -39,47 +49,68 @@ class _Series(NamedTuple):
     unit_column: str | None
 
 
-def supported_entry(entry: ConfigEntry | None) -> bool:
-    """Check the selected, loaded integration without importing optional clients."""
-    return (
-        entry is not None
-        and entry.domain == "influxdb"
-        and entry.state is ConfigEntryState.LOADED
-        and entry.data.get("api_version") in ("1", "2")
-        and callable(
-            getattr(getattr(entry, "runtime_data", None), "event_to_json", None)
-        )
+def _check_config(config: Mapping) -> str | None:
+    """Only allow HTTP(S) base URLs and literal, bounded query identifiers."""
+    raw = config.get("url", "")
+    try:
+        url = URL(raw)
+        if (
+            url.scheme not in ("http", "https")
+            or not url.host
+            or not url.port
+            or url.user is not None
+            or url.password is not None
+            or any(c in raw for c in "?#\\")
+            or any(ord(c) < 33 for c in raw)
+        ):
+            return "invalid_url"
+    except (TypeError, ValueError, UnicodeError):
+        return "invalid_url"
+    version = config.get("api_version")
+    if version not in ("1", "2"):
+        return "invalid_influx"
+    names = (
+        ("database", "username", "password")
+        if version == "1"
+        else ("org", "bucket", "token")
     )
+    for key in names:
+        value = config.get(key)
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or any(ord(c) < 32 for c in value)
+        ):
+            return "invalid_influx"
+    if version == "1" and ":" in config["username"]:
+        return "invalid_influx"
+    if version == "2" and not _NAME.fullmatch(config["bucket"]):
+        return "invalid_influx"
+    measurement = config.get("measurement", "")
+    if not isinstance(measurement, str) or (
+        measurement and not _NAME.fullmatch(measurement)
+    ):
+        return "invalid_influx"
+    if config.get("unit_column", "none") not in (
+        "none",
+        "unit_of_measurement",
+        "unit_of_measurement_str",
+    ):
+        return "invalid_influx"
+    return None
 
 
-def _series(entry, state: State) -> _Series | None:
-    """Resolve HA's actual include filters, entity overrides and measurement mode."""
+def _series(config, state) -> _Series | None:
     unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
     if unit not in _UNITS or not re.fullmatch(r"sensor\.[a-z0-9_]+", state.entity_id):
         return None
-    # Ask the writer's pure formatter only. No event is fired and no state changed.
-    # A numeric probe still resolves the schema when the inverter is offline.
-    probe = State(state.entity_id, "0", state.attributes)
-    point = entry.runtime_data.event_to_json(
-        Event(EVENT_STATE_CHANGED, {"new_state": probe})
+    measurement = config.get("measurement") or unit
+    if measurement in _UNITS and measurement != unit:
+        return None
+    column = config.get("unit_column", "none")
+    return _Series(
+        measurement, state.object_id, unit, None if column == "none" else column
     )
-    if not point:
-        return None
-    tags = point["tags"]
-    if (
-        tags.get("domain") != "sensor"
-        or tags.get("entity_id") != state.object_id
-        or not _NAME.fullmatch(point["measurement"])
-    ):
-        return None
-    column = None
-    if ATTR_UNIT_OF_MEASUREMENT in tags:
-        if tags[ATTR_UNIT_OF_MEASUREMENT] != unit:
-            return None
-        column = ATTR_UNIT_OF_MEASUREMENT
-    elif "unit_of_measurement_str" in point["fields"]:
-        column = "unit_of_measurement_str"
-    return _Series(point["measurement"], state.object_id, unit, column)
 
 
 def _influxql(series: _Series, start: str, end: str, limit: int) -> str:
@@ -142,108 +173,165 @@ def _flux(bucket: str, series: _Series, start: str, end: str, limit: int) -> str
     )
 
 
-def _connect(data):
-    """Reuse HA's TLS, authentication and URL handling in a separate read session."""
-    from homeassistant.components.influxdb import get_influx_connection
+def _parse_v1(raw: bytes) -> list:
+    """InfluxQL can report errors inside a successful HTTP response."""
+    data = json.loads(raw)
+    if not isinstance(data, dict) or "error" in data or not data.get("results"):
+        raise ValueError
+    rows = []
+    for result in data["results"]:
+        if not isinstance(result, dict) or "error" in result or result.get("partial"):
+            raise ValueError
+        for series in result.get("series", []):
+            if not isinstance(series, dict) or series.get("partial"):
+                raise ValueError
+            columns = series["columns"]
+            if columns != ["time", "watts"]:
+                raise ValueError
+            for stamp, value in series["values"]:
+                rows.append((stamp, value))
+    return rows
 
-    return get_influx_connection(data)
+
+def _parse_v2(raw: bytes) -> list:
+    """Handle annotated Flux CSV with repeated headers, including bounds queries."""
+    columns = None
+    rows = []
+    for row in csv.reader(io.StringIO(raw.decode("utf-8-sig")), strict=True):
+        if not row or row[0].startswith("#"):
+            continue
+        if "_time" in row:
+            columns = row
+            continue
+        if not columns or "error" in row or len(row) != len(columns):
+            raise ValueError
+        item = dict(zip(columns, row, strict=True))
+        value = item.get("_value")
+        rows.append((item["_time"], float(value) if value else None))
+    return rows
 
 
-def _query(client, *args):
-    """Normalize provider-specific parser errors without exposing response bodies."""
+async def _query(hass, config, query):
+    """Send only a fixed read query. Never forward credentials to a redirect."""
+    url = config["url"].rstrip("/")
+    if config["api_version"] == "2":
+        endpoint = url + "/api/v2/query"
+        params = {"org": config["org"]}
+        headers = {
+            "Authorization": "Token " + config["token"],
+            "Content-Type": "application/vnd.flux",
+            "Accept": "application/csv",
+        }
+        body = query.encode()
+        parse = _parse_v2
+    else:
+        endpoint = url + "/query"
+        params = {"db": config["database"]}
+        auth = aiohttp.encode_basic_auth(config["username"], config["password"])
+        headers = {"Authorization": auth, "Accept": "application/json"}
+        body = {"q": query}
+        parse = _parse_v1
+    async with async_get_clientsession(hass).post(
+        endpoint,
+        params=params,
+        data=body,
+        headers=headers,
+        timeout=aiohttp.ClientTimeout(total=12),
+        allow_redirects=False,
+    ) as response:
+        if response.status in (401, 403):
+            raise PermissionError
+        if response.status != 200:
+            raise ConnectionError
+        raw = bytearray()
+        async for part in response.content.iter_chunked(65536):
+            raw.extend(part)
+            if len(raw) > _MAX_BYTES:
+                raise ValueError
+    return await hass.async_add_executor_job(parse, bytes(raw))
+
+
+async def async_validate_influx(hass: HomeAssistant, config: Mapping) -> str | None:
+    """Test read access without requiring production or a configured meter."""
+    if error := _check_config(config):
+        return error
+    if config["api_version"] == "2":
+        query = f'from(bucket: "{config["bucket"]}") |> range(start: -5m)'
+        # Home Assistant buckets may contain mixed numeric and string fields.
+        # Discard the values before grouping so validation only handles times.
+        query += (
+            ' |> filter(fn: (r) => r._field == "value") |> limit(n: 1)'
+            ' |> keep(columns: ["_time"]) |> group() |> limit(n: 1)'
+        )
+    else:
+        measurement = config.get("measurement") or "W"
+        query = f'SELECT mean("value") AS "watts" FROM "{measurement}" WHERE time >= now() - 5m LIMIT 1'
     try:
-        return client.query(*args)
-    except Exception as exc:
-        raise ConnectionError(type(exc).__name__) from exc
+        await _query(hass, config, query)
+    except PermissionError:
+        return "invalid_auth"
+    except _CONNECTION_ERRORS:
+        return "cannot_connect"
+    return None
 
 
 def _utc(stamp: datetime) -> str:
     return stamp.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _read(entry, state, start, end, deadline):
-    series = _series(entry, state)
-    if not series:
-        return {}
-    data = entry.data
-    flux = data["api_version"] == "2"
-    if flux and not _NAME.fullmatch(data["bucket"]):
-        return {}
-    client = _connect(data)
+async def _read(hass, config, series, start, end):
+    flux = config["api_version"] == "2"
     result = {}
-    try:
-        if flux and end - start > 2 * _CHUNK:
-            query = _flux_bounds(data["bucket"], series, _utc(start), _utc(end))
-            times = [
-                r.get_time() for table in _query(client, query) for r in table.records
-            ]
-            if not times:
+    if flux and end - start > 2 * _CHUNK:
+        query = _flux_bounds(config["bucket"], series, _utc(start), _utc(end))
+        times = [
+            datetime.fromisoformat(t) for t, _ in await _query(hass, config, query)
+        ]
+        if not times:
+            return {}
+        first = (min(times) - start) // _STEP
+        last = (max(times) - start) // _STEP
+        end = min(end, start + (last + 1) * _STEP)
+        start += max(0, first) * _STEP
+    while start < end:
+        stop = min(start + _CHUNK, end)
+        args = (series, _utc(start), _utc(stop), (stop - start) // _STEP)
+        query = _flux(config["bucket"], *args) if flux else _influxql(*args)
+        for raw, mean in await _query(hass, config, query):
+            if isinstance(raw, str):
+                raw = datetime.fromisoformat(raw)
+            if (
+                not isinstance(raw, datetime)
+                or raw.utcoffset() is None
+                or not start <= raw < stop
+                or raw.timestamp() % 300
+                or type(mean) not in (int, float)
+                or not math.isfinite(mean)
+                or mean < 0
+            ):
+                continue
+            stamp = raw.astimezone(UTC)
+            watts = mean * _UNITS[series.unit]
+            if not math.isfinite(watts):
+                continue
+            if stamp in result and result[stamp] != watts:
                 return {}
-            first = (min(times) - start) // _STEP
-            last = (max(times) - start) // _STEP
-            end = min(end, start + (last + 1) * _STEP)
-            start += max(0, first) * _STEP
-        while start < end:
-            if monotonic() >= deadline:
-                return {}
-            stop = min(start + _CHUNK, end)
-            args = (
-                series,
-                _utc(start),
-                _utc(stop),
-                (stop - start) // _STEP,
-            )
-            if flux:
-                tables = _query(client, _flux(data["bucket"], *args))
-                rows = (
-                    (r.get_time(), r.get_value())
-                    for table in tables
-                    for r in table.records
-                )
-            else:
-                points = _query(client, _influxql(*args), data["database"])
-                rows = ((p["time"], p.get("watts")) for p in points)
-            for raw, mean in rows:
-                if isinstance(raw, str):
-                    raw = datetime.fromisoformat(raw)
-                if (
-                    not isinstance(raw, datetime)
-                    or raw.utcoffset() is None
-                    or not start <= raw < stop
-                    or raw.timestamp() % 300
-                    or type(mean) not in (int, float)
-                    or not math.isfinite(mean)
-                    or mean < 0
-                ):
-                    continue
-                stamp = raw.astimezone(UTC)
-                watts = mean * _UNITS[series.unit]
-                if not math.isfinite(watts):
-                    continue
-                if stamp in result and result[stamp] != watts:
-                    # Conflicting aggregates must not be silently summed.
-                    return {}
-                result[stamp] = watts
-            start = stop
-    finally:
-        client.close()
+            result[stamp] = watts
+        start = stop
     return result
 
 
 async def async_read_influx(
-    hass: HomeAssistant, entry_id: str, entity_id: str, start: datetime, end: datetime
+    hass: HomeAssistant, config: Mapping, entity_id: str, start: datetime, end: datetime
 ) -> dict[datetime, float]:
-    """Return observed, closed UTC five-minute means in watts for [start, end)."""
+    """Read closed UTC five-minute means in watts, falling back to Recorder."""
     if (
-        not entry_id
+        not isinstance(config, Mapping)
+        or not config
         or not entity_id
         or start.utcoffset() is None
         or end.utcoffset() is None
     ):
-        return {}
-    entry = hass.config_entries.async_get_entry(entry_id)
-    state = hass.states.get(entity_id)
-    if not supported_entry(entry) or not state:
         return {}
     first = start.astimezone(UTC)
     last = min(end.astimezone(UTC), dt_util.utcnow())
@@ -251,24 +339,17 @@ async def async_read_influx(
         return {}
     first = datetime.fromtimestamp(math.ceil(first.timestamp() / 300) * 300, UTC)
     last = datetime.fromtimestamp(math.floor(last.timestamp() / 300) * 300, UTC)
-    if first >= last:
+    if first >= last or not (state := hass.states.get(entity_id)):
         return {}
     try:
+        if _check_config(config) or not (series := _series(config, state)):
+            return {}
         async with asyncio.timeout(_BUDGET):
-            return await hass.async_add_executor_job(
-                _read, entry, state, first, last, monotonic() + _BUDGET
-            )
-    except (
-        ArithmeticError,
-        AttributeError,
-        HomeAssistantError,
-        ImportError,
-        LookupError,
-        OSError,
-        RuntimeError,
-        TypeError,
-        ValueError,
-    ) as exc:
-        # HA's client exceptions can include the full URL, credentials or query.
-        _LOGGER.debug("InfluxDB power history unavailable (%s)", type(exc).__name__)
+            return await _read(hass, config, series, first, last)
+    except _CONNECTION_ERRORS as exc:
+        # Never log connection details, queries or response bodies.
+        _LOGGER.warning(
+            "PV Forecast cannot read InfluxDB (%s). Using available history and Recorder",
+            type(exc).__name__,
+        )
         return {}

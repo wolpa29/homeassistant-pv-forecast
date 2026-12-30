@@ -30,6 +30,13 @@ SITE = {
     "production_entity": "sensor.inverter",
     "inverter_limit_w": 4000,
 }
+SOURCE = {
+    "api_version": "2",
+    "url": "https://db.invalid",
+    "org": "test",
+    "bucket": "one",
+    "token": "test-token",
+}
 NOW = datetime(2026, 6, 13, tzinfo=UTC)
 HOUR = timedelta(hours=1)
 WX = (600, 550, 100, 20, 20, 5, 0)
@@ -40,7 +47,9 @@ async def _executor(fn, *args):
 
 
 def _make(cfg=SITE, sub=None):
-    entry = SimpleNamespace(entry_id="local", subentries={})
+    cfg = dict(cfg)
+    options = {"influx": cfg.pop("influx")} if "influx" in cfg else {}
+    entry = SimpleNamespace(entry_id="local", subentries={}, options=options)
     if sub:
         entry.subentries["b"] = SimpleNamespace(
             subentry_type="array", title="B", subentry_id="b", data=sub
@@ -249,10 +258,11 @@ def test_old_angle_option_and_cached_angles_are_ignored():
 
 
 def test_restore_influx_counts_belong_to_cached_forecast():
-    cfg = SITE | {"influx_entry_id": "one"}
+    cfg = SITE | {"influx": SOURCE}
     initial = _make(cfg)
-    other = _make(SITE | {"influx_entry_id": "two"})
+    other = _make(SITE | {"influx": SOURCE | {"bucket": "two"}})
     assert initial.keys != other.keys
+    assert initial.keys == _make(SITE | {"influx": SOURCE | {"token": "changed"}}).keys
     assert initial.history_keys == other.history_keys
     initial.fine.counts["primary"] = 123
     initial.fine.repaired["primary"] = 2
@@ -319,7 +329,7 @@ def test_upgrade_preserves_meter_comparisons_and_separates_new_fits():
 
 
 def test_influx_repairs_survive_retry_and_refitting():
-    target = _make(SITE | {"influx_entry_id": "one"})
+    target = _make(SITE | {"influx": SOURCE})
     key = "primary"
     target.fine.store.async_load.return_value = None
     asyncio.run(target.fine.async_load(target.plants, target.production))
@@ -368,12 +378,15 @@ def test_partial_previous_weather_day_retries_after_six_hours():
 
 def test_legacy_single_plane_configuration_fingerprints():
     """Frozen with the actual 0.8.0 implementation, before registry tracking."""
+    # A legacy source reference no longer enables a database connection. The
+    # historical meter keys keep both daily comparisons and model scores.
     target = _make(
         SITE | {"influx_entry_id": "one"}, SITE | {"production_entity": "sensor.port"}
     )
+    assert not target.fine.source
     assert (
-        target.legacy_curves["primary"]
-        == "a7537bf2e136049cfe88c0e0baf588c946efa836c044df363b4c7a0e1aaf5bbf"
+        target.legacy_curves
+        == _make(SITE, SITE | {"production_entity": "sensor.port"}).legacy_curves
     )
     assert (
         target._legacy_keys["primary"]

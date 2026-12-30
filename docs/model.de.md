@@ -48,15 +48,16 @@ Für die **Live-Prognose** nutzt das Modell drei aufeinanderfolgende Fünfminute
 
 ## InfluxDB optional
 
-Meist reicht der Recorder. Falls Home Assistant deine PV-Leistung bereits in [InfluxDB](https://www.home-assistant.io/integrations/influxdb/) speichert, kannst du die Verbindung mitverwenden.
+Meist reicht der Recorder. Falls du die Leistung deiner Wechselrichter auch in [InfluxDB](https://www.home-assistant.io/integrations/influxdb/) speicherst, kannst du PV Forecast einen eigenen Lesezugang geben. Eine Verbindung gilt für alle lernenden Anlagen.
 
-1. Prüfe, ob der bestehende Zugang zu InfluxDB 1.x oder 2.x die Messwerte deines Leistungssensors lesen darf.
-2. Öffne **Konfigurieren → Prognose und Aktualisierung → Quelle für 5-Minuten-Werte**. Wähle den InfluxDB-Eintrag und speichere. Die Auswahl erscheint bei einer passenden Verbindung und gilt für alle lernenden Anlagen.
-3. Wähle auf der Hauptkarte eine Anlage. **InfluxDB · 120 h** bedeutet 120 nutzbare Stunden. Bei **Zurzeit nur Recorder** fehlen verwertbare InfluxDB-Stunden.
+1. Öffne **PV Forecast → Konfigurieren → InfluxDB**. Wähle die Version und gib die Server-URL ein, etwa `https://influx.example.org:8086`. Nutze möglichst HTTPS. Zugangsdaten gehören in die eigenen Felder.
+2. Für **1.x** brauchst du den Datenbanknamen, einen eigenen Benutzer mit reinen Leserechten und sein Passwort. Für **2.x** brauchst du Organisation, Bucket und ein Token, das nur diesen Bucket lesen darf.
+3. Lass **Measurement (Messreihe)** leer, wenn die Messreihen wie die Sensoreinheit heißen (`W` oder `kW`). Sonst trägst du den Namen der Messreihe ein. Bei gemischten Einheiten wählst du unter **Einheit filtern** das Tag `unit_of_measurement` oder das Feld `unit_of_measurement_str`.
+4. Beim Speichern prüft PV Forecast den Lesezugriff. Wähle nach dem nächsten Training auf der Hauptkarte eine Anlage. **InfluxDB · 120 h** bedeutet 120 nutzbare Stunden. Steht dort **Zurzeit nur Recorder**, prüfe Messreihe, Sensor und Einheit.
 
-PV Forecast greift nur lesend auf InfluxDB zu. Du brauchst keine Zugangsdaten erneut einzugeben. Zwölf gültige Fünfminutenwerte können eine fehlende Trainingsstunde ergänzen oder zeigen, wie sich die Leistung innerhalb der Stunde verteilt. Die Energie der vier Viertelstunden ergibt weiterhin den Stundenwert.
+Die Abfrage erwartet Zahlen im Feld `value` und die Tags `domain=sensor` und `entity_id` ohne das Präfix `sensor.`. Zwölf Fünfminutenwerte können eine fehlende Trainingsstunde ergänzen oder die Leistung auf vier Viertelstunden verteilen. Bei Stundenwerten hat der Recorder Vorrang. Er liefert auch die Messungen für die kurzfristige Korrektur, das Diagramm und die Tagesvergleiche.
 
-Der Recorder hat bei Stundenwerten Vorrang. Er liefert auch die Messungen für die kurzfristige Korrektur, das Diagramm und die Tagesvergleiche. Zum Abschalten von InfluxDB wählst du wieder **Home Assistant Recorder**.
+**Update von 0.9.1?** Der Recorder läuft weiter. Für die Fünfminutenwerte richtest du InfluxDB hier einmal neu ein. PV Forecast speichert die Verbindung im eigenen Eintrag und übernimmt keine Zugangsdaten aus anderen Integrationen. Gib Passwort oder Token bei Änderungen erneut ein. Mit **Nur Recorder** entfernst du den Zugang aus PV Forecast.
 
 ## Wie gut passt die Prognose?
 

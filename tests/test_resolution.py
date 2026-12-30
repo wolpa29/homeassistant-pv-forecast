@@ -23,7 +23,13 @@ DAY = timedelta(days=1)
 FIVE = timedelta(minutes=5)
 STEP = 3 * FIVE
 METER = "sensor.roof_power"
-SOURCE = "database"
+SOURCE = {
+    "api_version": "2",
+    "url": "https://db.invalid",
+    "org": "test",
+    "bucket": "site",
+    "token": "private-token",
+}
 QUARTERS = (400, 800, 1200, 1600)
 
 
@@ -150,7 +156,7 @@ def test_unreadable_cache_still_allows_backfill(failure):
     else:
         store.async_load.return_value = {
             "roof": {
-                "tag": resolution.digest([SOURCE, METER, SITE.peak]),
+                "tag": resolution.digest([target.source, METER, SITE.peak]),
                 "hours": [["invalid"]],
                 "checked": int(CUTOFF.timestamp()),
             }
@@ -206,16 +212,23 @@ async def _cache_lifecycle(path):
             stored = await first.store.async_load()
             assert len(stored["roof"]["hours"]) == 5
             assert all(len(row) == 5 for row in stored["roof"]["hours"])
-            assert METER not in str(stored) and SOURCE not in str(stored)
+            assert METER not in str(stored) and SOURCE["url"] not in str(stored)
+            assert SOURCE["token"] not in str(stored)
 
             # A new instance restores the saved quarter means without reading Influx.
-            restored = await load()
+            restored = await load(source=SOURCE | {"token": "replacement"})
             assert await enrich(restored) == merged
             assert restored.shapes == first.shapes and read.await_count == 2
 
             # During an outage, use the valid cache but do not advance its watermark.
             assert await enrich(restored, CUTOFF + DAY) == merged
-            read.assert_awaited_with(hass, SOURCE, METER, CUTOFF - DAY, CUTOFF + DAY)
+            read.assert_awaited_with(
+                hass,
+                SOURCE | {"token": "replacement"},
+                METER,
+                CUTOFF - DAY,
+                CUTOFF + DAY,
+            )
             assert restored.checked["roof"] == CUTOFF
             assert await enrich(restored, CUTOFF + DAY) == merged
             assert read.await_count == 4
@@ -224,15 +237,16 @@ async def _cache_lifecycle(path):
             # An unrelated meter must never inherit the old profile or checked date.
             for change in (
                 {"meter": "sensor.new"},
-                {"source": "other"},
+                {"source": SOURCE | {"bucket": "other"}},
+                {"source": SOURCE | {"measurement": "new"}},
                 {"plant": replace(SITE, peak=8000)},
-                {"source": ""},
+                {"source": None},
             ):
                 await first.store.async_save(stored)
                 replacement = await load(**change)
                 assert not replacement.cache and not replacement.checked
                 assert not await replacement.store.async_load()
-            disabled = await load(source="")
+            disabled = await load(source=None)
             assert await enrich(disabled) == recorder
             assert read.await_count == 4
     finally:

@@ -181,7 +181,7 @@ async def _exercise(path, mixed):
             ]
             assert await entries.async_set_disabled_by(uid, None)
             await settle()
-            assert entry.minor_version == 2 and "safe_forecast_factor" not in entry.data
+            assert entry.minor_version == 3 and "safe_forecast_factor" not in entry.data
             assert all(registry.async_get(e) is None for e in retired)
             assert len(er.async_entries_for_config_entry(registry, uid)) == 24
             assert fetch.call_count == 2  # One archive, one live forecast.

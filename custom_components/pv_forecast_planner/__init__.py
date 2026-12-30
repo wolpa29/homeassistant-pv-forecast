@@ -3,6 +3,8 @@
 
 """PV Forecast."""
 
+import logging
+
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
@@ -21,6 +23,7 @@ from .services import async_setup_services
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 PLATFORMS = (Platform.SENSOR,)
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -91,33 +94,45 @@ async def async_migrate_entry(hass: HomeAssistant, entry: PvEntry) -> bool:
     """Keep normal forecast IDs, saved measurements and user names intact."""
     if entry.version > 2:
         return False
-    if entry.version == 2 and entry.minor_version >= 2:
+    if entry.version == 2 and entry.minor_version >= 3:
         return True
-    registry = er.async_get(hass)
-    retired = "safe_forecast_factor"
-    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
-        if entity.domain != "sensor" or entity.platform != DOMAIN:
-            continue
-        uid = entity.unique_id
-        if uid == f"{entry.entry_id}_load_plan" or (
-            uid.startswith(f"{entry.entry_id}_")
-            and uid.endswith("_safe_forecast_power")
-        ):
-            registry.async_remove(entity.entity_id)
+    # Only inspect the old reference in this integration. A cleared option
+    # overrides an earlier selection in the original setup data.
+    legacy = "influx_entry_id"
+    was_enabled = bool(entry.options.get(legacy, entry.data.get(legacy)))
+    retired = {legacy}
+    if (entry.version, entry.minor_version) < (2, 2):
+        retired.add("safe_forecast_factor")
+        registry = er.async_get(hass)
+        for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if entity.domain != "sensor" or entity.platform != DOMAIN:
+                continue
+            uid = entity.unique_id
+            if uid == f"{entry.entry_id}_load_plan" or (
+                uid.startswith(f"{entry.entry_id}_")
+                and uid.endswith("_safe_forecast_power")
+            ):
+                registry.async_remove(entity.entity_id)
 
     def cleaned(values):
-        return {key: value for key, value in values.items() if key != retired}
+        return {key: value for key, value in values.items() if key not in retired}
 
     for sub in entry.subentries.values():
-        if retired in sub.data:
+        if not retired.isdisjoint(sub.data):
+            was_enabled |= bool(sub.data.get(legacy))
             hass.config_entries.async_update_subentry(
                 entry, sub, data=cleaned(sub.data)
             )
     hass.config_entries.async_update_entry(
         entry,
         version=2,
-        minor_version=2,
+        minor_version=3,
         data=cleaned(entry.data),
         options=cleaned(entry.options),
     )
+    if was_enabled:
+        _LOGGER.warning(
+            "PV Forecast now uses Recorder for history. To use InfluxDB again, "
+            "configure a separate read-only connection in PV Forecast settings"
+        )
     return True

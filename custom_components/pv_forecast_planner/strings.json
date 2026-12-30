@@ -59,14 +59,12 @@
         "data": {
           "forecast_days": "Calendar days including today",
           "refresh_hours": "Weather refresh interval",
-          "secondary_forecast_model": "Secondary weather model",
-          "influx_entry_id": "Source for 5-minute readings"
+          "secondary_forecast_model": "Secondary weather model"
         },
         "data_description": {
           "forecast_days": "Two days covers today and tomorrow. Choose up to seven days. The forecast stops when weather data runs out.",
           "refresh_hours": "Set 0 for custom automations. On startup, missing forecasts are fetched once.",
-          "secondary_forecast_model": "Choose a model covering your region. For a trained model, match its training data. The example uses ICON-EU.",
-          "influx_entry_id": "Home Assistant Recorder is the default for all arrays. Choose InfluxDB if it stores your PV readings and the connection has read access. Recorder fills in when data is unavailable."
+          "secondary_forecast_model": "Choose a model covering your region. For a trained model, match its training data. The example uses ICON-EU."
         }
       },
       "statistics": {
@@ -88,7 +86,6 @@
       "duplicate_name": "This array name is already in use. Choose another name.",
       "invalid_production": "Select an enabled sensor measuring actual PV production in W or kW.",
       "duplicate_production": "Another array already uses this sensor. Choose a separate sensor or leave the field empty.",
-      "influx_unavailable": "InfluxDB is no longer available. Use Recorder or try again later.",
       "incomplete_second_plane": "Enter capacity, bearing and tilt for the second roof face, or clear all three fields.",
       "invalid_second_peak": "The capacity of the second roof face must be lower than the total panel capacity."
     },
@@ -101,7 +98,8 @@
       "init": {
         "menu_options": {
           "forecast": "Forecast and refresh",
-          "site": "Site and model"
+          "site": "Site and model",
+          "influx": "InfluxDB"
         }
       },
       "site": {
@@ -128,14 +126,12 @@
         "data": {
           "forecast_days": "Calendar days including today",
           "refresh_hours": "Weather refresh interval",
-          "secondary_forecast_model": "Secondary weather model",
-          "influx_entry_id": "Source for 5-minute readings"
+          "secondary_forecast_model": "Secondary weather model"
         },
         "data_description": {
           "forecast_days": "Two days covers today and tomorrow. Choose up to seven days. The forecast stops when weather data runs out.",
           "refresh_hours": "Set 0 for custom automations. On startup, missing forecasts are fetched once.",
-          "secondary_forecast_model": "Choose a model covering your region. For a trained model, match its training data. The example uses ICON-EU.",
-          "influx_entry_id": "Home Assistant Recorder is the default for all arrays. Choose InfluxDB if it stores your PV readings and the connection has read access. Recorder fills in when data is unavailable."
+          "secondary_forecast_model": "Choose a model covering your region. For a trained model, match its training data. The example uses ICON-EU."
         }
       },
       "model": {
@@ -177,6 +173,47 @@
           "model": "Change sensor",
           "keep_sensor": "Use this sensor anyway"
         }
+      },
+      "influx": {
+        "title": "InfluxDB",
+        "description": "Recorder is enough for most systems. InfluxDB can add 5-minute readings for all learning arrays. Selecting “Recorder only” removes the InfluxDB credentials from PV Forecast.",
+        "data": {
+          "influx_source": "Data source"
+        }
+      },
+      "influx_v1": {
+        "title": "InfluxDB 1.x",
+        "description": "Use a separate user with read-only access to this database. Enter the password again whenever you edit the connection.",
+        "data": {
+          "url": "Server URL",
+          "database": "Database",
+          "username": "Username",
+          "password": "Password",
+          "measurement": "Measurement",
+          "unit_column": "Unit filter"
+        },
+        "data_description": {
+          "url": "Include the protocol and port, usually 8086. Use HTTPS when possible and enter credentials separately.",
+          "measurement": "Leave blank to use W or kW for each power sensor. For a custom measurement, enter its name.",
+          "unit_column": "Without a filter, readings must use the same unit as the sensor. If the measurement mixes units, select the matching tag or field."
+        }
+      },
+      "influx_v2": {
+        "title": "InfluxDB 2.x",
+        "description": "Use a separate API token with read-only access to this bucket. Enter the token again whenever you edit the connection.",
+        "data": {
+          "url": "Server URL",
+          "org": "Organization",
+          "bucket": "Bucket",
+          "token": "API token",
+          "measurement": "Measurement",
+          "unit_column": "Unit filter"
+        },
+        "data_description": {
+          "url": "Include the protocol and port, usually 8086. Use HTTPS when possible and enter credentials separately.",
+          "measurement": "Leave blank to use W or kW for each power sensor. For a custom measurement, enter its name.",
+          "unit_column": "Without a filter, readings must use the same unit as the sensor. If the measurement mixes units, select the matching tag or field."
+        }
       }
     },
     "error": {
@@ -189,9 +226,12 @@
       "duplicate_name": "This array name is already in use. Choose another name.",
       "invalid_production": "Select an enabled sensor measuring actual PV production in W or kW.",
       "duplicate_production": "Another array already uses this sensor. Choose a separate sensor or leave the field empty.",
-      "influx_unavailable": "InfluxDB is no longer available. Use Recorder or try again later.",
       "incomplete_second_plane": "Enter capacity, bearing and tilt for the second roof face, or clear all three fields.",
-      "invalid_second_peak": "The capacity of the second roof face must be lower than the total panel capacity."
+      "invalid_second_peak": "The capacity of the second roof face must be lower than the total panel capacity.",
+      "invalid_url": "Check the server URL and remove any embedded credentials and query parameters.",
+      "invalid_influx": "Check the connection details and measurement name.",
+      "invalid_auth": "Authentication failed or read access was denied. Check your credentials and permissions.",
+      "cannot_connect": "Cannot connect to InfluxDB. Check the server URL and network connection."
     }
   },
   "config_subentries": {
@@ -295,6 +335,20 @@
         "adaptive": "Learn from my PV system (recommended)",
         "example": "Scale the example model",
         "local": "Load my own model"
+      }
+    },
+    "influx_source": {
+      "options": {
+        "recorder": "Recorder only",
+        "v1": "InfluxDB 1.x",
+        "v2": "InfluxDB 2.x"
+      }
+    },
+    "unit_column": {
+      "options": {
+        "none": "No filter",
+        "unit_of_measurement": "Tag · unit_of_measurement",
+        "unit_of_measurement_str": "Field · unit_of_measurement_str"
       }
     }
   },

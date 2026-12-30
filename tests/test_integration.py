@@ -32,6 +32,69 @@ def test_home_assistant(tmp_path):
     asyncio.run(_exercise(tmp_path))
 
 
+@pytest.mark.parametrize("case", ["data", "options", "subentry", "cleared"])
+def test_influx_reference_migration(tmp_path, caplog, case):
+    """Drop the old entry ID without resolving it. A cleared option stays silent."""
+
+    async def migrate():
+        from custom_components.pv_forecast_planner import async_migrate_entry
+
+        hass = core.HomeAssistant(str(tmp_path))
+        loader.async_setup(hass)
+        entries = hass.config_entries = config_entries.ConfigEntries(hass, {})
+        try:
+            assert await bootstrap.async_load_base_functionality(hass)
+            await hass.async_start()
+            old = "influx_entry_id"
+            private_id = "private-foreign-id"
+            data = {"array_name": "Roof"}
+            options = {"forecast_days": 3}
+            car_data = {"system_peak_w": 9600}
+            if case in ("data", "cleared"):
+                data[old] = private_id
+            if case in ("options", "cleared"):
+                options[old] = private_id if case == "options" else ""
+            if case == "subentry":
+                car_data[old] = private_id
+            entry = config_entries.ConfigEntry(
+                domain=DOMAIN,
+                version=2,
+                minor_version=2,
+                disabled_by=config_entries.ConfigEntryDisabler.USER,
+                title="Roof",
+                unique_id=DOMAIN,
+                source="user",
+                data=data,
+                options=options,
+                discovery_keys={},
+                subentries_data=[
+                    {
+                        "subentry_type": "array",
+                        "title": "Carport",
+                        "unique_id": None,
+                        "data": car_data,
+                    }
+                ],
+            )
+            await entries.async_add(entry)
+            car = next(iter(entry.subentries))
+            with patch.object(entries, "async_get_entry", return_value=None) as lookup:
+                assert await async_migrate_entry(hass, entry)
+                assert await async_migrate_entry(hass, entry)
+                lookup.assert_not_called()
+            assert (entry.version, entry.minor_version) == (2, 3)
+            assert entry.data == {"array_name": "Roof"}
+            assert entry.options == {"forecast_days": 3}
+            assert entry.subentries[car].data == {"system_peak_w": 9600}
+            warnings = caplog.text.count("PV Forecast now uses Recorder")
+            assert warnings == (0 if case == "cleared" else 1)
+            assert private_id not in caplog.text
+        finally:
+            await hass.async_stop(force=True)
+
+    asyncio.run(migrate())
+
+
 async def _exercise(path):
     print("HA", __version__)
     hass = core.HomeAssistant(str(path))
@@ -244,7 +307,7 @@ async def migration(hass, original):
     assert hass.states.get(sensors["forecast_power"]).state == "4000.0"
     assert not registry.async_get(sensors["safe_forecast_power"])
     assert "safe_forecast_factor" not in entry.options
-    assert entry.minor_version == 2
+    assert entry.minor_version == 3
     assert legacy_file.read_text() == "arbitrary: untouched"
     assert not hass.services.has_service(DOMAIN, "run_due_load_events")
     assert await hass.config_entries.async_unload(entry.entry_id)

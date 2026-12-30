@@ -1,7 +1,7 @@
 # Copyright © 2026 Paul Wolfmajer
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Offline checks for HA's optional InfluxDB v1/v2 power history."""
+"""PV Forecast uses its own InfluxDB options and only issues read queries."""
 
 import asyncio
 from datetime import UTC, datetime, timedelta
@@ -9,8 +9,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
+import aiohttp
 import pytest
-from homeassistant.config_entries import ConfigEntryState
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from homeassistant.core import State
 
 from custom_components.pv_forecast_planner import influx
@@ -23,48 +25,33 @@ DAY = timedelta(days=1)
 
 def _fixture(version="1", unit="W"):
     state = State(SENSOR, "unavailable", {"unit_of_measurement": unit})
-    point = {
-        "measurement": unit,
-        "tags": {"domain": "sensor", "entity_id": "roof_power"},
-        "fields": {"value": 0.0},
-    }
-    entry = SimpleNamespace(
-        state=ConfigEntryState.LOADED,
-        domain="influxdb",
-        data={
-            "api_version": version,
-            "database": "home_assistant",
-            "bucket": "Home Assistant",
-            "token": "fake-private",
-        },
-        runtime_data=SimpleNamespace(event_to_json=Mock(return_value=point)),
-    )
     hass = SimpleNamespace(
         states=SimpleNamespace(get=Mock(return_value=state)),
-        config_entries=SimpleNamespace(async_get_entry=Mock(return_value=entry)),
         async_add_executor_job=asyncio.to_thread,
     )
-    return hass, entry, point
+    config = {"url": "https://database.invalid:8086", "api_version": version}
+    if version == "1":
+        config.update(
+            database="home_assistant", username="reader", password="fake-private"
+        )
+    else:
+        config.update(org="Demo", bucket="Home Assistant", token="fake-private")
+    return hass, config
 
 
-def _read(hass, start=START, end=START + 12 * STEP):
-    return asyncio.run(influx.async_read_influx(hass, "chosen", SENSOR, start, end))
+def _read(hass, config, start=START, end=START + 12 * STEP):
+    return asyncio.run(influx.async_read_influx(hass, config, SENSOR, start, end))
 
 
 def _point(t, watts):
-    return {"time": t.isoformat(), "watts": watts}
-
-
-def _record(t, watts):
-    return SimpleNamespace(get_time=lambda: t, get_value=lambda: watts)
+    return (t.isoformat(), watts)
 
 
 def test_influxql_closed_utc_intervals_and_gaps():
-    hass, entry, _ = _fixture(unit="kW")
+    hass, config = _fixture(unit="kW")
     zone = ZoneInfo("Europe/Vienna")
-    with patch.object(influx, "_connect") as connect:
-        client = connect.return_value
-        client.query.return_value = [
+    with patch.object(influx, "_query") as query:
+        query.return_value = [
             _point(START - STEP, 2),
             _point(START, 2.25),
             _point(START + STEP, 0),
@@ -76,44 +63,28 @@ def test_influxql_closed_utc_intervals_and_gaps():
             _point(START + 12 * STEP, 3.5),
         ]
         assert _read(
-            hass, START.astimezone(zone), (START + 12 * STEP).astimezone(zone)
+            hass, config, START.astimezone(zone), (START + 12 * STEP).astimezone(zone)
         ) == {START: 2250.0, START + STEP: 0.0}
-        hass.config_entries.async_get_entry.assert_called_once_with("chosen")
-        connect.assert_called_once_with(entry.data)
-        assert (
-            entry.runtime_data.event_to_json.call_args.args[0]
-            .data["new_state"]
-            .entity_id
-            == SENSOR
-        )
-        sql, db = client.query.call_args.args
-        assert db == "home_assistant"
+        _, connection, sql = query.await_args.args
+        assert connection == config
         assert sql.startswith('SELECT mean("value") AS "watts" FROM "kW"')
         assert "\"entity_id\" = 'roof_power'" in sql
         assert "\"domain\" = 'sensor'" in sql
         assert "time >= '2025-10-26T00:00:00Z' AND time < '2025-10-26T01:00:00Z'" in sql
         assert sql.endswith("GROUP BY time(5m) fill(none) LIMIT 12")
-        client.close.assert_called_once_with()
-        client.write.assert_not_called()
 
 
 @pytest.mark.parametrize("as_tag", [True, False])
 def test_flux_export_overrides_and_units(as_tag):
-    hass, _, point = _fixture(version="2")
-    point["measurement"] = "sensor__power"
-    if as_tag:
-        point["tags"]["unit_of_measurement"] = "W"
-    else:
-        point["fields"]["unit_of_measurement_str"] = "W"
-    with patch.object(influx, "_connect") as connect:
-        client = connect.return_value
-        client.query.return_value = [
-            SimpleNamespace(
-                records=[_record(START, 1000), _record(START + 2 * STEP, 1350.5)]
-            )
-        ]
-        assert _read(hass) == {START: 1000, START + 2 * STEP: 1350.5}
-        (query,) = client.query.call_args.args
+    hass, config = _fixture(version="2")
+    config.update(
+        measurement="sensor__power",
+        unit_column="unit_of_measurement" if as_tag else "unit_of_measurement_str",
+    )
+    with patch.object(influx, "_query") as read:
+        read.return_value = [_point(START, 1000), _point(START + 2 * STEP, 1350.5)]
+        assert _read(hass, config) == {START: 1000, START + 2 * STEP: 1350.5}
+        query = read.await_args.args[-1]
         assert query.startswith(
             'from(bucket: "Home Assistant") |> range(start: 2025-10-26T00:00:00Z, stop: 2025-10-26T01:00:00Z)'
         )
@@ -126,173 +97,213 @@ def test_flux_export_overrides_and_units(as_tag):
             else 'r.unit_of_measurement_str == "W"' in query and "pivot(" in query
         )
         assert "fake-private" not in query
-        client.write.assert_not_called()
 
 
 def test_completed_windows_and_bounded_requests():
-    hass, _, _ = _fixture()
-    with patch.object(influx, "_connect") as connect:
-        client = connect.return_value
-        client.query.side_effect = [
+    hass, config = _fixture()
+    with patch.object(influx, "_query") as query:
+        query.side_effect = [
             [_point(START, 120)],
             [_point(START + 14 * DAY, 170)],
         ]
-        assert _read(hass, end=START + 14 * DAY + STEP) == {
+        assert _read(hass, config, end=START + 14 * DAY + STEP) == {
             START: 120,
             START + 14 * DAY: 170,
         }
-        first, second = (call.args[0] for call in client.query.call_args_list)
+        first, second = (call.args[-1] for call in query.await_args_list)
         assert first.endswith("LIMIT 4032")
         assert second.endswith("LIMIT 1")
         assert "time < '2025-11-09T00:00:00Z'" in first
         assert "time >= '2025-11-09T00:00:00Z'" in second
-        client.query.side_effect = None
-        client.query.return_value = [
+        query.side_effect = None
+        query.return_value = [
             _point(START, 123),
             _point(START + STEP, 34),
             _point(START + 2 * STEP, 56),
         ]
         with patch.object(influx.dt_util, "utcnow", return_value=START + 2.5 * STEP):
-            assert _read(hass, start=START + STEP / 2) == {START + STEP: 34}
-            assert client.query.call_args.args[0].endswith("LIMIT 1")
+            assert _read(hass, config, start=START + STEP / 2) == {START + STEP: 34}
+            assert query.await_args.args[-1].endswith("LIMIT 1")
 
 
-def test_no_query_for_unknown_or_unexported_sensor():
-    hass, entry, point = _fixture()
-    with patch.object(influx, "_connect") as connect:
-        assert influx.supported_entry(entry)
-        assert not influx.supported_entry(None)
-        assert not _read(hass, end=START + 368 * DAY)
-        assert not _read(hass, end=START + STEP / 2)
-        assert not _read(hass, start=START.replace(tzinfo=None))
-        entry.domain = "other"
-        assert not _read(hass)
-        entry.domain = "influxdb"
-        entry.state = ConfigEntryState.NOT_LOADED
-        assert not _read(hass)
-        entry.state = ConfigEntryState.LOADED
-        point["tags"]["entity_id"] = "other"
-        assert not _read(hass)
-        point["tags"]["entity_id"] = "roof_power"
-        entry.runtime_data.event_to_json.return_value = None
-        assert not _read(hass)
-        entry.runtime_data.event_to_json.return_value = point
+def test_no_query_for_unknown_source_sensor_unit_or_interval():
+    hass, config = _fixture()
+    with patch.object(influx, "_query") as query:
+        for missing in (None, {}, "legacy-entry-id"):
+            assert not _read(hass, missing)
+        assert not _read(hass, config, end=START + 368 * DAY)
+        assert not _read(hass, config, end=START + STEP / 2)
+        assert not _read(hass, config, start=START.replace(tzinfo=None))
+        assert not _read(hass, dict(config, measurement="kW"))
         hass.states.get.return_value = State(
             SENSOR, "12", {"unit_of_measurement": "kWh"}
         )
-        assert not _read(hass)
+        assert not _read(hass, config)
         hass.states.get.return_value = None
-        assert not _read(hass)
-        connect.assert_not_called()
+        assert not _read(hass, config)
+        query.assert_not_awaited()
 
 
-def test_unsafe_export_names_rejected():
-    hass, entry, point = _fixture()
-    with patch.object(influx, "_connect") as connect:
-        for name in ('W"\n', 'W"; DROP MEASUREMENT "W', "${other}"):
-            point["measurement"] = name
-            assert not _read(hass)
-        point["measurement"] = "W"
-        entry.data.update(api_version="2", bucket='bad") |> to(bucket: "other')
-        assert not _read(hass)
-        connect.assert_not_called()
+@pytest.mark.parametrize(
+    ("version", "changes"),
+    [
+        ("1", {"url": "https://user:pass@db.local"}),
+        ("2", {"url": "file:///local"}),
+        ("2", {"url": "https://db.local?debug=true"}),
+        ("2", {"url": "https://db.local/#bad"}),
+        ("2", {"url": "https://db.local:99999"}),
+        ("1", {"url": "https://db.local\n"}),
+        ("1", {"username": "name:password"}),
+        ("1", {"password": ""}),
+        ("1", {"api_version": "3"}),
+        ("1", {"measurement": 'W"; DROP MEASUREMENT "W'}),
+        ("2", {"unit_column": "other_column"}),
+        ("2", {"measurement": "$" + "{other}"}),
+        ("2", {"bucket": 'bad") |> to(bucket: "other'}),
+        ("2", {"token": "token\r\nheader"}),
+    ],
+)
+def test_invalid_settings_rejected_before_connection(version, changes):
+    hass, config = _fixture(version)
+    config.update(changes)
+    with patch.object(influx, "_query") as query:
+        assert asyncio.run(influx.async_validate_influx(hass, config)) == (
+            "invalid_url" if "url" in changes else "invalid_influx"
+        )
+        assert not _read(hass, config)
+        query.assert_not_awaited()
 
 
-def test_failure_closes_client_without_logging_credentials(caplog):
-    hass, _, _ = _fixture()
+def test_partial_results_and_duplicates_are_not_used(caplog):
+    hass, config = _fixture()
     caplog.set_level("DEBUG", logger=influx.__name__)
-    with patch.object(influx, "_connect") as connect:
-        client = connect.return_value
-        client.query.side_effect = ConnectionError("private URL fake-private")
-        assert not _read(hass)
-        client.close.assert_called_once_with()
-        client.write.assert_not_called()
+    with patch.object(influx, "_query") as query:
+        query.side_effect = [
+            [_point(START, 100)],
+            TimeoutError("private URL fake-private"),
+        ]
+        assert not _read(hass, config, end=START + 15 * DAY)
         assert "fake-private" not in caplog.text
-        client.query.side_effect = None
-        client.query.return_value = [_point(START, 1), _point(START, 2)]
-        assert not _read(hass)
+        assert "Recorder" in caplog.text
+        query.side_effect = None
+        query.return_value = [_point(START, 1), _point(START, 2)]
+        assert not _read(hass, config)
 
 
 def test_flux_large_range_skips_empty_months_and_duplicate_tags():
-    hass, _, _ = _fixture(version="2")
-    with patch.object(influx, "_connect") as connect:
-        client = connect.return_value
-        client.query.side_effect = [
-            [
-                SimpleNamespace(
-                    records=[
-                        _record(START + STEP / 2, None),
-                        _record(START + STEP * 2, None),
-                    ]
-                )
-            ],
-            [
-                SimpleNamespace(records=[_record(START, 500)]),
-                SimpleNamespace(
-                    records=[_record(START, 500), _record(START + 2 * STEP, 100)]
-                ),
-            ],
+    hass, config = _fixture(version="2")
+    with patch.object(influx, "_query") as read:
+        read.side_effect = [
+            [_point(START + STEP / 2, None), _point(START + STEP * 2, None)],
+            [_point(START, 500), _point(START, 500), _point(START + 2 * STEP, 100)],
         ]
-        assert _read(hass, start=START - 360 * DAY, end=START + 6 * DAY) == {
+        assert _read(hass, config, start=START - 360 * DAY, end=START + 6 * DAY) == {
             START: 500,
             START + 2 * STEP: 100,
         }
-        probe, query = [call.args[0] for call in client.query.call_args_list]
+        probe, query = [call.args[-1] for call in read.await_args_list]
         assert "first()" in probe and "last()" in probe
         assert 'unique(column: "_time")' in query
         assert "range(start: 2025-10-26T00:00:00Z, stop: 2025-10-26T00:15:00Z)" in query
         assert query.endswith("limit(n: 3)")
 
 
-def test_native_influx_v2():
-    """Exercise the actual HA formatter, HA client wrapper and Flux CSV parser offline."""
-    ha = pytest.importorskip("homeassistant.components.influxdb")
-    from io import BytesIO
-
-    from influxdb_client.service.query_service import QueryService
-    from urllib3.response import HTTPResponse
-
-    hass, entry, _ = _fixture(version="2")
-    entry.data.update(
-        url="http://localhost:8086", organization="only-tests", verify_ssl=False
+async def _exercise_server(version, handler):
+    """Use a real aiohttp client against a loopback-only InfluxDB stand-in."""
+    hass, config = _fixture(version, unit="kW")
+    config.update(
+        measurement="sensor.roof_power", unit_column="unit_of_measurement_str"
     )
-    entry.runtime_data.event_to_json = ha._generate_event_to_json(ha.INFLUX_SCHEMA({}))
-    body = (
-        "#datatype,string,long,dateTime:RFC3339,double\n"
-        "#group,false,false,false,false\n"
-        "#default,_result,,,\n"
-        ",result,table,_time,_value\n"
-        ",,0,2025-10-26T00:00:00Z,1234.5\n"
-    )
-    response = HTTPResponse(
-        body=BytesIO(body.encode()), preload_content=False, status=200
-    )
-    with patch.object(QueryService, "post_query", return_value=response) as post:
-        assert _read(hass) == {START: 1234.5}
-        post.assert_called_once()
-        query = post.call_args.kwargs["query"].query
-        assert 'r._measurement == "W"' in query
-        assert 'r._field == "value"' in query
-        assert 'r.entity_id == "roof_power"' in query
-        assert 'r.domain == "sensor"' in query
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", handler)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        config["url"] = str(server.make_url("/proxy/"))
+        with patch.object(influx, "async_get_clientsession", return_value=session):
+            validation = await influx.async_validate_influx(hass, config)
+            values = await influx.async_read_influx(
+                hass, config, SENSOR, START, START + 12 * STEP
+            )
+    return validation, values
 
 
-def test_native_influx_v1():
-    """Exercise InfluxQL's native result decoding with a synthetic HTTP response."""
-    ha = pytest.importorskip("homeassistant.components.influxdb")
-    from requests import Response, Session
+@pytest.mark.parametrize("version", ["1", "2"])
+def test_queries_are_read_only_using_separate_auth_headers(version):
+    seen = []
 
-    hass, entry, _ = _fixture(unit="kW")
-    entry.data.update(host="localhost", port=8086, verify_ssl=True)
-    entry.runtime_data.event_to_json = ha._generate_event_to_json(
-        ha.INFLUX_SCHEMA({"measurement_attr": "entity_id"})
-    )
-    response = Response()
-    response.status_code = 200
-    response._content = b'{"results":[{"series":[{"name":"sensor.roof_power","columns":["time","watts"],"values":[["2025-10-26T00:00:00Z",1.25]]}]}]}'
-    with patch.object(Session, "request", return_value=response) as request:
-        assert _read(hass) == {START: 1250}
-        request.assert_called_once()
-        sql = request.call_args.kwargs["params"]["q"]
-        assert 'FROM "sensor.roof_power"' in sql
-        assert "\"unit_of_measurement_str\" = 'kW'" in sql
+    async def handler(request):
+        body = (await request.post())["q"] if version == "1" else await request.text()
+        seen.append(
+            (request.method, request.path_qs, request.headers["Authorization"], body)
+        )
+        if version == "1":
+            series = {"columns": ["time", "watts"], "values": [_point(START, 1.25)]}
+            return web.json_response({"results": [{"series": [series]}]})
+        header = (
+            "#datatype,string,long,dateTime:RFC3339,double\n"
+            "#group,false,false,false,false\n"
+            "#default,_result,,,\n"
+            ",result,table,_time,_value\n"
+        )
+        return web.Response(
+            text=header
+            + ",,0,2025-10-26T00:00:00Z,1.25\n\n"
+            + header
+            + ",,1,2025-10-26T00:05:00Z,0.5\n",
+            content_type="text/csv",
+        )
+
+    expected = {START: 1250.0}
+    if version == "2":
+        expected[START + STEP] = 500.0
+    assert asyncio.run(_exercise_server(version, handler)) == (None, expected)
+    assert len(seen) == 2
+    for method, path, auth, body in seen:
+        assert method == "POST"
+        assert "fake-private" not in path + body
+        if version == "1":
+            assert path == "/proxy/query?db=home_assistant"
+            assert auth == aiohttp.encode_basic_auth("reader", "fake-private")
+            assert body.startswith(
+                'SELECT mean("value") AS "watts" FROM "sensor.roof_power"'
+            )
+        else:
+            assert path == "/proxy/api/v2/query?org=Demo"
+            assert auth == "Token fake-private"
+            assert body.startswith('from(bucket: "Home Assistant")')
+            assert "to(" not in body
+    if version == "1":
+        assert "\"unit_of_measurement_str\" = 'kW'" in seen[1][-1]
+    else:
+        # Dropping _value first avoids schema collisions across mixed types.
+        assert 'keep(columns: ["_time"]) |> group()' in seen[0][-1]
+        assert 'r._measurement == "sensor.roof_power"' in seen[1][-1]
+
+
+@pytest.mark.parametrize(
+    ("version", "status", "body", "error"),
+    [
+        ("1", 401, b"fake-private", "invalid_auth"),
+        ("2", 403, b"fake-private", "invalid_auth"),
+        ("1", 307, b"", "cannot_connect"),
+        ("2", 500, b"", "cannot_connect"),
+        ("1", 200, b'{"results":[{"error":"fake-private"}]}', "cannot_connect"),
+        ("1", 200, b'{"results":[{"partial":true}]}', "cannot_connect"),
+        ("2", 200, b",error,reference\n,fake-private,0", "cannot_connect"),
+        ("2", 200, b"<html>Login</html>", "cannot_connect"),
+        ("2", 200, b"oversized", "cannot_connect"),
+    ],
+)
+def test_http_failures_fall_back_without_redirects_or_secret_logs(
+    version, status, body, error, caplog
+):
+    paths = []
+
+    async def handler(request):
+        paths.append(request.path)
+        headers = {"Location": "/other"} if status == 307 else {}
+        data = b" " * (influx._MAX_BYTES + 1) if body == b"oversized" else body
+        return web.Response(status=status, headers=headers, body=data)
+
+    assert asyncio.run(_exercise_server(version, handler)) == (error, {})
+    assert len(paths) == 2 and "/other" not in paths
+    assert "fake-private" not in caplog.text

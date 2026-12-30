@@ -114,7 +114,7 @@ class Learning:
         self.hass = hass
         self.config = arrays["primary"].config
         self.store = learning_store(hass, entry)
-        self.fine = FineHistory(hass, entry, cfg.get(c.CONF_INFLUX_ENTRY, ""))
+        self.fine = FineHistory(hass, entry, entry.options.get(c.CONF_INFLUX))
         self.weather_store = weather_store(hass, entry)
         self.models = providers(self.config.secondary_forecast_model)
         self.weather_key = digest(

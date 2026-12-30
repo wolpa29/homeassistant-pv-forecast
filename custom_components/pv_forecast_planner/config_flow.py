@@ -16,6 +16,10 @@ from homeassistant.const import (
     ATTR_UNIT_OF_MEASUREMENT,
     CONF_API_VERSION,
     CONF_NAME,
+    CONF_PASSWORD,
+    CONF_TOKEN,
+    CONF_URL,
+    CONF_USERNAME,
     UnitOfPower,
 )
 from homeassistant.core import callback
@@ -26,12 +30,11 @@ from homeassistant.util import dt as dt_util
 
 from . import const as c
 from .const import DOMAIN
-from .influx import supported_entry
+from .influx import async_validate_influx
 from .pv.forecast import validate_model
 from .settings import model_path, production_statistics_missing, settings
 
 _SOURCES = {c.ADAPTIVE_MODEL: "adaptive", c.SAMPLE_MODEL: "example"}
-_RECORDER = "@recorder"
 _POWER_UNITS = (UnitOfPower.WATT, UnitOfPower.KILO_WATT)
 _SECOND_PLANE = "second_plane"
 _PLANE_FIELDS = (c.CONF_SECOND_PEAK, c.CONF_SECOND_AZIMUTH, c.CONF_SECOND_TILT)
@@ -124,20 +127,7 @@ def _name_errors(name, entry, *, primary=False, editing=None):
     return {}
 
 
-def _influx_sources(hass, current: str) -> dict[str, str]:
-    """Offer the existing HA connection without displaying its URL or credentials."""
-    sources = {
-        entry.entry_id: f"InfluxDB {entry.data.get(CONF_API_VERSION, '1')}.x"
-        for entry in hass.config_entries.async_loaded_entries("influxdb")
-        if supported_entry(entry)
-    }
-    if current:
-        # A temporary outage must not remove the user's choice on an unrelated edit.
-        sources.setdefault(current, "InfluxDB (offline)")
-    return sources
-
-
-def _forecast_schema(defaults: dict, sources: dict[str, str]) -> vol.Schema:
+def _forecast_schema(defaults: dict) -> vol.Schema:
     fields = {
         vol.Required(
             c.CONF_FORECAST_DAYS, default=defaults[c.CONF_FORECAST_DAYS]
@@ -162,22 +152,12 @@ def _forecast_schema(defaults: dict, sources: dict[str, str]) -> vol.Schema:
             }
         ),
     }
-    if sources:
-        # HA displays the empty string as a blank field, even with a label.
-        options = [{"value": _RECORDER, "label": "Home Assistant Recorder"}]
-        options.extend({"value": key, "label": name} for key, name in sources.items())
-        default = vol.UNDEFINED if defaults.get(c.CONF_INFLUX_ENTRY) else _RECORDER
-        fields[vol.Optional(c.CONF_INFLUX_ENTRY, default=default)] = sel.SelectSelector(
-            {"options": options, "mode": "dropdown"}
-        )
     return vol.Schema(fields)
 
 
-def _forecast_errors(data, sources):
+def _forecast_errors(data):
     if not re.fullmatch(r"[a-z0-9_]{2,60}", data[c.CONF_SECONDARY_FORECAST_MODEL]):
         return {c.CONF_SECONDARY_FORECAST_MODEL: "invalid_model_name"}
-    if (source := data.get(c.CONF_INFLUX_ENTRY)) and source not in sources:
-        return {"base": "influx_unavailable"}
     return {}
 
 
@@ -402,7 +382,7 @@ class _SiteFlow(_ModelFlow):
         )
 
     async def async_step_forecast(self, user_input=None) -> ConfigFlowResult:
-        """Share weather and the optional five-minute source across all arrays."""
+        """Share weather and refresh settings across all arrays."""
         defaults = (
             {
                 c.CONF_REFRESH: 3,
@@ -412,11 +392,7 @@ class _SiteFlow(_ModelFlow):
             if self._initial
             else settings(self.config_entry)
         )
-        current = defaults.get(c.CONF_INFLUX_ENTRY, "")
-        sources = _influx_sources(self.hass, current)
-        if user_input and user_input.get(c.CONF_INFLUX_ENTRY) == _RECORDER:
-            user_input = {**user_input, c.CONF_INFLUX_ENTRY: ""}
-        errors = _forecast_errors(user_input, sources) if user_input else {}
+        errors = _forecast_errors(user_input) if user_input else {}
         if user_input and not errors:
             if self._initial:
                 self._abort_if_unique_id_configured()
@@ -424,23 +400,13 @@ class _SiteFlow(_ModelFlow):
                     title=self._draft[CONF_NAME].strip(),
                     data={**self._draft, **user_input},
                 )
-            if current:
-                # The frontend omits an optional field when cleared. Override
-                # the original entry data too, even if it selected InfluxDB.
-                user_input.setdefault(c.CONF_INFLUX_ENTRY, "")
             return self.async_create_entry(
                 title="", data={**self.config_entry.options, **user_input}
             )
-        # Suggest the saved source but let clearing the optional field select Recorder.
-        suggestions = dict(user_input or {})
-        if current and user_input is None:
-            suggestions[c.CONF_INFLUX_ENTRY] = current
-        if errors.get("base") == "influx_unavailable":
-            suggestions.pop(c.CONF_INFLUX_ENTRY, None)
         return self.async_show_form(
             step_id="forecast",
             data_schema=self.add_suggested_values_to_schema(
-                _forecast_schema(defaults, sources), suggestions
+                _forecast_schema(defaults), user_input
             ),
             errors=errors,
         )
@@ -448,7 +414,7 @@ class _SiteFlow(_ModelFlow):
 
 class PvForecastConfigFlow(_SiteFlow, config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 2
-    MINOR_VERSION = 2
+    MINOR_VERSION = 3
     _initial = True
 
     @classmethod
@@ -478,7 +444,91 @@ class PvForecastConfigFlow(_SiteFlow, config_entries.ConfigFlow, domain=DOMAIN):
 
 class ForecastOptions(_SiteFlow, config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
-        return self.async_show_menu(step_id="init", menu_options=["forecast", "site"])
+        return self.async_show_menu(
+            step_id="init", menu_options=["forecast", "site", "influx"]
+        )
+
+    async def async_step_influx(self, user_input=None):
+        """Recorder works on its own. Only an explicit opt-in adds a connection."""
+        if user_input is not None:
+            match user_input["influx_source"]:
+                case "v1":
+                    return await self.async_step_influx_v1()
+                case "v2":
+                    return await self.async_step_influx_v2()
+            options = dict(self.config_entry.options)
+            options.pop(c.CONF_INFLUX, None)
+            return self.async_create_entry(title="", data=options)
+
+        saved = self.config_entry.options.get(c.CONF_INFLUX, {})
+        source = {"1": "v1", "2": "v2"}.get(saved.get(CONF_API_VERSION), "recorder")
+        return self.async_show_form(
+            step_id="influx",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("influx_source", default=source): _choice(
+                        "influx_source", ["recorder", "v1", "v2"]
+                    )
+                }
+            ),
+        )
+
+    async def async_step_influx_v1(self, user_input=None):
+        return await self._influx_connection("1", user_input)
+
+    async def async_step_influx_v2(self, user_input=None):
+        return await self._influx_connection("2", user_input)
+
+    async def _influx_connection(self, version, user_input):
+        """Require a fresh secret on every edit, including changes to the URL."""
+        secret = CONF_PASSWORD if version == "1" else CONF_TOKEN
+        fields = ("database", CONF_USERNAME) if version == "1" else ("org", "bucket")
+        errors = {}
+        if user_input is not None:
+            config = {k: v.strip() for k, v in user_input.items() if k != secret}
+            config[CONF_API_VERSION] = version
+            config[secret] = user_input[secret]
+            error = await async_validate_influx(self.hass, config)
+            if error is None:
+                return self.async_create_entry(
+                    title="", data={**self.config_entry.options, c.CONF_INFLUX: config}
+                )
+            errors["base"] = error
+            previous = user_input
+        else:
+            previous = self.config_entry.options.get(c.CONF_INFLUX, {})
+            if previous.get(CONF_API_VERSION) != version:
+                previous = {}
+
+        # Suggest only non-secret fields. An invalid URL could embed credentials.
+        suggested = {
+            k: previous[k] for k in (CONF_URL, *fields, "measurement") if k in previous
+        }
+        if errors.get("base") == "invalid_url":
+            suggested.pop(CONF_URL, None)
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_URL): sel.TextSelector(
+                    {"type": sel.TextSelectorType.URL}
+                ),
+                **{vol.Required(key): sel.TextSelector() for key in fields},
+                vol.Required(vol.Secret(secret)): sel.TextSelector(
+                    {"type": sel.TextSelectorType.PASSWORD, "autocomplete": "off"}
+                ),
+                vol.Optional("measurement"): sel.TextSelector(),
+                vol.Optional(
+                    "unit_column", default=previous.get("unit_column", "none")
+                ): _choice(
+                    "unit_column",
+                    ["none", "unit_of_measurement", "unit_of_measurement_str"],
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id=f"influx_v{version}",
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            errors=errors,
+        )
 
     async def async_step_site(self, user_input=None):
         defaults = {

@@ -48,15 +48,16 @@ The first face gets the remaining 6000 W. The model calculates sunlight for each
 
 ## Optional InfluxDB
 
-Recorder is usually enough. If Home Assistant already writes your power readings to [InfluxDB](https://www.home-assistant.io/integrations/influxdb/), you can reuse that connection.
+Recorder is usually enough. If you also store your inverter power readings in [InfluxDB](https://www.home-assistant.io/integrations/influxdb/), you can give PV Forecast its own read-only access. One connection serves all learning arrays.
 
-1. Check that the InfluxDB 1.x or 2.x connection can read your PV sensor data.
-2. Open **Configure → Forecast and refresh → Source for 5-minute readings**. Choose the InfluxDB entry and save. This applies to all learning arrays. The selector appears when a compatible connection is available.
-3. Select an array on the main card. **InfluxDB · 120 h** means 120 usable hours. **Currently using Recorder only** means no usable InfluxDB hours are available.
+1. Open **PV Forecast → Configure → InfluxDB**. Choose your version and enter the server URL, for example `https://influx.example.org:8086`. Use HTTPS whenever possible. Leave credentials out of the URL.
+2. For **1.x**, enter the database, a separate read-only username and its password. For **2.x**, enter the organization, bucket and a token with read permission for that bucket only.
+3. Leave **Measurement** empty if each sensor is stored under its unit (`W` or `kW`). Otherwise enter the measurement name. If it mixes units, use **Unit filter** to select the tag `unit_of_measurement` or the field `unit_of_measurement_str`.
+4. Save to test read access. Select an array on the main card after the next training run. **InfluxDB · 120 h** means 120 usable hours. If you see **Currently using Recorder only**, check the measurement, sensor and units.
 
-PV Forecast only reads from InfluxDB and reuses the saved credentials. Twelve valid five-minute averages can fill a missing training hour or show how power varies within the hour. The four quarter hours still add up to the same energy.
+The query expects a numeric `value` field and the tags `domain=sensor` and `entity_id` without the `sensor.` prefix. Twelve five-minute averages can fill a missing training hour or shape the four quarter hours. Recorder takes priority for hourly readings and supplies live corrections, chart history and daily comparisons.
 
-Recorder takes priority for hourly readings. It also supplies live corrections, past chart readings and daily comparisons. To stop using InfluxDB, select **Home Assistant Recorder** again.
+**Updating from 0.9.1?** Recorder continues to work. Set up InfluxDB once here to keep using five-minute readings. PV Forecast stores the connection in its own entry. It never imports credentials from another integration. Re-enter the password or token when editing the connection. Choose **Recorder only** to remove it.
 
 ## Check the result
 

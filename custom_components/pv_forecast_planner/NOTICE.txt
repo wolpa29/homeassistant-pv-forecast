@@ -2,8 +2,8 @@ PV Forecast
 Copyright © 2026 Paul Wolfmajer
 SPDX-License-Identifier: GPL-3.0-only
 
-Version 0.9.1, 30 December 2026
-This release adds local learning, forecast history and new dashboard cards.
+Version 0.9.2, 30 December 2026
+This release gives PV Forecast its own optional InfluxDB connection.
 PV Forecast is distributed under the GNU General Public License, version 3
 only, without warranty. See LICENSE in this folder for the full text.
 

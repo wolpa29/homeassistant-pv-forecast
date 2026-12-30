@@ -19,7 +19,7 @@ Select **Install** and connect GitHub if prompted. You can also add [this reposi
 
 Restart Home Assistant. If setup doesn't open, go to **Settings → Devices & services → Add integration → PV Forecast**.
 
-**Updating?** Keep your existing entry. If you used the second, conservative prediction, switch those automations to the main power forecast before updating. [Check the upgrade notes](docs/reference.md#updating), especially if you still use the old planner.
+**Updating?** Keep your existing entry. If you used InfluxDB before 0.9.2, [reconnect it once](docs/model.md#optional-influxdb). Recorder keeps working. Coming from the old planner or using the second forecast? [Check the upgrade notes first](docs/reference.md#updating).
 
 ## 2. Set up your arrays
 
@@ -39,9 +39,16 @@ Under **Configure → Forecast and refresh**, choose **1–7 calendar days** inc
 
 ## 3. Let Home Assistant learn
 
-Open **Configure → Site and model** and select the inverter's measured AC power in **W or kW**. The learning model uses existing hourly Recorder statistics and learns from completed days. You can [add InfluxDB](docs/model.md#optional-influxdb) if you already use it.
+Open **Configure → Site and model** and select the inverter's measured AC power in **W or kW**. The model learns from completed days using Recorder's hourly statistics.
 
 If **Check sensor recording** appears, check that Recorder includes the sensor and its state class is `measurement`. You can keep that sensor or leave the field blank for a forecast without measurements.
+
+**Optional · Five-minute readings from InfluxDB**
+
+- **InfluxDB 2.x** · Keep your existing user. Under **Load Data → API Tokens**, create a token for PV Forecast. Select **Read** only for the bucket with your PV readings.
+- **InfluxDB 1.x** · Create a user with read-only access to the database containing your PV readings.
+
+Open **PV Forecast → Configure → InfluxDB**, choose your version and enter the server URL. For 2.x, add the organization, bucket and token. [Setup guide](docs/model.md#optional-influxdb)
 
 ## 4. Add a dashboard card
 

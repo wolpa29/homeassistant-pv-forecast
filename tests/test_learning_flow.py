@@ -19,7 +19,7 @@ DOMAIN = "pv_forecast_planner"
 ROOT = Path(__file__).resolve().parents[1] / "custom_components"
 PRODUCTION = "production_entity"
 PEAK = "system_peak_w"
-INFLUX = "influx_entry_id"
+INFLUX = "influx"
 NORTH_FLAT = {"panel_azimuth_deg": 0, "panel_tilt_deg": 0}
 EAST = {"panel_azimuth_deg": 96.5, "panel_tilt_deg": 12}
 PLANE = "second_plane"
@@ -45,7 +45,14 @@ def test_statistics_warning(tmp_path):
 @pytest.mark.parametrize("version", ["1", "2"])
 def test_influx_opt_in(tmp_path, version):
     (tmp_path / "custom_components").symlink_to(ROOT, target_is_directory=True)
-    asyncio.run(_run(tmp_path, _influx_flow, version))
+    with patch.object(
+        config_entries.ConfigEntries,
+        "async_loaded_entries",
+        autospec=True,
+        side_effect=config_entries.ConfigEntries.async_loaded_entries,
+    ) as lookup:
+        asyncio.run(_run(tmp_path, _influx_flow, version))
+    assert all("influxdb" not in call.args for call in lookup.call_args_list)
 
 
 def _form(step):
@@ -109,110 +116,123 @@ async def _run(path, exercise, *args):
 
 
 async def _influx_flow(hass, entries, version):
-    """Only store a supported HA entry ID. Never ask for a database connection."""
+    """Use a separate read-only connection and keep credentials out of forms."""
     from custom_components.pv_forecast_planner.settings import settings
 
-    def database(api):
-        return SimpleNamespace(
-            domain="influxdb",
-            entry_id=f"database-{api}",
-            state=config_entries.ConfigEntryState.LOADED,
-            title="private title",
-            data={"api_version": api, "host": "database.invalid"},
-            runtime_data=SimpleNamespace(event_to_json=lambda event: None),
-        )
+    flows = entries.flow
+    fid = (await flows.async_init(DOMAIN, context={"source": "user"}))["flow_id"]
+    _meter_field(await flows.async_configure(fid, NORTH_FLAT))
+    forecast = await flows.async_configure(fid, {PEAK: 6000})
+    assert {INFLUX, "influx_entry_id"}.isdisjoint(_form(forecast))
+    with patch.object(config_entries.ConfigEntries, "async_setup", return_value=True):
+        entry = (await flows.async_configure(fid, {}))["result"]
+    assert INFLUX not in entry.data and INFLUX not in entry.options
 
-    db = database(version)
-    loaded = [db, database("3")]
-    original = entries.async_loaded_entries
-
-    async def options():
+    async def options(step="influx"):
         start = await entries.options.async_init(entry.entry_id)
         return await entries.options.async_configure(
-            start["flow_id"], {"next_step_id": "forecast"}
+            start["flow_id"], {"next_step_id": step}
         )
 
-    with (
-        patch.object(
-            config_entries.ConfigEntries,
-            "async_loaded_entries",
-            side_effect=lambda domain: (
-                loaded if domain == "influxdb" else original(domain)
-            ),
+    configure = entries.options.async_configure
+    source = await options()
+    fid = source["flow_id"]
+    assert _form(source)["influx_source"]["default"] == "recorder"
+    form = await configure(fid, {"influx_source": f"v{version}"})
+    assert form["step_id"] == f"influx_v{version}"
+    secret = "password" if version == "1" else "token"
+    payload = {
+        "url": "https://db.example.org:8086",
+        secret: "private-value",
+        **(
+            {"database": "solar", "username": "reader"}
+            if version == "1"
+            else {"org": "home", "bucket": "solar"}
         ),
-        patch.object(config_entries.ConfigEntries, "async_setup", return_value=True),
-    ):
-        flows = entries.flow
-        initial = await flows.async_init(DOMAIN, context={"source": "user"})
-        fid = initial["flow_id"]
-        _check_angles(initial)
-        _meter_field(await flows.async_configure(fid, NORTH_FLAT))
-        forecast = await flows.async_configure(fid, {PEAK: 6000})
-        field = _form(forecast)[INFLUX]
-        assert not field.get("required") and field["default"] == "@recorder"
-        selector = field["selector"]["select"]
-        assert selector["mode"] == "dropdown"
-        assert selector["options"] == [
-            {"value": "@recorder", "label": "Home Assistant Recorder"},
-            {"value": db.entry_id, "label": f"InfluxDB {version}.x"},
-        ]
-        assert forecast["data_schema"]({})[INFLUX] == "@recorder"
-        assert forecast["data_schema"]({INFLUX: "@recorder"})[INFLUX] == "@recorder"
-        with pytest.raises(vol.Invalid):
-            forecast["data_schema"]({INFLUX: "database-3"})
-        result = await flows.async_configure(fid, {INFLUX: db.entry_id})
-        entry = result["result"]
-        assert entry.data[INFLUX] == db.entry_id
-        assert "database.invalid" not in str(entry.data)
+    }
+    fields = _form(form)
+    assert set(fields) == {*payload, "measurement", "unit_column"}
+    assert fields[secret]["required"]
+    assert fields[secret]["selector"]["text"]["type"] == "password"
+    assert fields["unit_column"]["default"] == "none"
+    assert not fields["measurement"].get("required")
+    assert form["data_schema"](payload) == {**payload, "unit_column": "none"}
 
-        sub = await entries.subentries.async_init(
-            (entry.entry_id, "array"), context={"source": "user"}
-        )
-        _check_angles(sub)
-        sub_model = await entries.subentries.async_configure(
-            sub["flow_id"], {"array_name": "East", **EAST}
-        )
-        _meter_field(sub_model)
-        await entries.subentries.async_configure(sub["flow_id"], {PEAK: 3000})
-        assert INFLUX not in next(iter(entry.subentries.values())).data
+    # Neither a token nor credentials embedded in a rejected URL may be echoed.
+    invalid = await configure(
+        fid, {**payload, "url": "https://user:invalid-secret@db.example.org"}
+    )
+    assert invalid["errors"] == {"base": "invalid_url"}
+    assert "invalid-secret" not in str(_form(invalid))
+    assert payload[secret] not in str(_form(invalid))
+    validate = "custom_components.pv_forecast_planner.config_flow.async_validate_influx"
+    with patch(validate, return_value="invalid_auth"):
+        rejected = await configure(fid, payload)
+    assert rejected["errors"] == {"base": "invalid_auth"}
+    assert payload[secret] not in str(_form(rejected))
+    assert INFLUX not in entry.options
 
-        # A temporary outage must still allow users to keep or clear the source.
-        loaded.remove(db)
-        offline = await options()
-        field = _form(offline)[INFLUX]
-        assert field["description"]["suggested_value"] == db.entry_id
-        assert (
-            field["selector"]["select"]["options"][-1]["label"] == "InfluxDB (offline)"
-        )
-        await entries.options.async_configure(
-            offline["flow_id"], {INFLUX: db.entry_id, "refresh_hours": 6}
-        )
-        assert settings(entry)[INFLUX] == db.entry_id
-        clear = await options()
-        await entries.options.async_configure(clear["flow_id"], {INFLUX: "@recorder"})
-        assert settings(entry)[INFLUX] == ""
-        hidden = await options()
-        assert INFLUX not in _form(hidden)
-        entries.options.async_abort(hidden["flow_id"])
+    payload.update(measurement="power", unit_column="unit_of_measurement")
+    expected = {**payload, "api_version": version}
+    with patch(validate, return_value=None) as check:
+        await configure(fid, payload)
+    check.assert_awaited_once_with(hass, expected)
+    assert entry.options[INFLUX] == expected
+    assert INFLUX not in entry.data
+    assert INFLUX not in settings(entry)
 
-        # Existing PV sites can opt in later, including sites without a sensor yet.
-        loaded.append(db)
-        choose = await options()
-        loaded.remove(db)
-        race = await entries.options.async_configure(
-            choose["flow_id"], {INFLUX: db.entry_id}
-        )
-        assert race["errors"] == {"base": "influx_unavailable"}
-        assert INFLUX not in _form(race)
-        entries.options.async_abort(race["flow_id"])
-        loaded.append(db)
-        choose = await options()
-        await entries.options.async_configure(choose["flow_id"], {INFLUX: db.entry_id})
-        assert settings(entry)[INFLUX] == db.entry_id
-        saved = await options()
-        assert _form(saved)[INFLUX]["description"]["suggested_value"] == db.entry_id
-        await entries.options.async_configure(saved["flow_id"], {})
-        assert settings(entry)[INFLUX] == ""
+    # Editing unrelated settings keeps the connection. No form exposes its secret.
+    schedule = await options("forecast")
+    assert INFLUX not in _form(schedule)
+    assert payload[secret] not in str(_form(schedule))
+    await configure(schedule["flow_id"], {"refresh_hours": 6})
+    assert entry.options[INFLUX] == expected
+    site = await options("site")
+    model = await configure(site["flow_id"], {"array_name": "South"})
+    assert payload[secret] not in str((_form(site), _form(model)))
+    await configure(site["flow_id"], {})
+    assert entry.options[INFLUX] == expected
+
+    # Only the main entry should hold credentials shared across arrays.
+    arrays = entries.subentries
+    sub = await arrays.async_init((entry.entry_id, "array"), context={"source": "user"})
+    sub_model = await arrays.async_configure(
+        sub["flow_id"], {"array_name": "East", **EAST}
+    )
+    assert payload[secret] not in str((_form(sub), _form(sub_model)))
+    await arrays.async_configure(sub["flow_id"], {PEAK: 3000})
+    assert INFLUX not in next(iter(entry.subentries.values())).data
+
+    # A changed host must never receive the stored password or token.
+    source = await options()
+    fid = source["flow_id"]
+    assert _form(source)["influx_source"]["default"] == f"v{version}"
+    edit = await configure(fid, {})
+    fields = _form(edit)
+    assert fields["url"]["description"]["suggested_value"] == payload["url"]
+    assert fields["measurement"]["description"]["suggested_value"] == "power"
+    assert payload[secret] not in str(fields)
+    assert "default" not in fields[secret]
+    assert "suggested_value" not in fields[secret].get("description", {})
+    change = {k: v for k, v in payload.items() if k not in (secret, "measurement")}
+    change.update(
+        url="https://other.example.org", unit_column="unit_of_measurement_str"
+    )
+    with pytest.raises(vol.Invalid):
+        edit["data_schema"](change)
+    change[secret] = "new-value"
+    with patch(validate, return_value=None) as check:
+        await configure(fid, change)
+    check.assert_awaited_once_with(hass, {**change, "api_version": version})
+    assert entry.options[INFLUX] == {**change, "api_version": version}
+
+    source = await options()
+    with patch(validate) as check:
+        await configure(source["flow_id"], {"influx_source": "recorder"})
+    check.assert_not_awaited()
+    assert INFLUX not in entry.options
+    assert entry.options["refresh_hours"] == 6
+    assert entry.options["array_name"] == "South"
 
 
 async def _exercise(hass, entries):
@@ -286,8 +306,17 @@ async def _exercise(hass, entries):
             labels = await translation.async_get_translations(
                 hass, language, section, [DOMAIN]
             )
-            assert any(k.endswith(f".step.forecast.data.{INFLUX}") for k in labels)
-            assert any(k.endswith(".error.influx_unavailable") for k in labels)
+            assert not any("influx_entry_id" in k for k in labels)
+            if section == "options":
+                for suffix in (
+                    ".step.influx_v1.data.password",
+                    ".step.influx_v2.data.token",
+                    ".error.invalid_auth",
+                    ".error.cannot_connect",
+                    ".error.invalid_url",
+                    ".error.invalid_influx",
+                ):
+                    assert any(k.endswith(suffix) for k in labels)
 
     arrays = entries.subentries
 

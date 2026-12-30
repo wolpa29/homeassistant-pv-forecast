@@ -5,7 +5,7 @@
 ## Manual installation
 
 1. Back up Home Assistant and any files you added to the integration directory. Read the [upgrade notes](#updating) before replacing an older version.
-2. Download [pv_forecast_planner-0.9.1.zip](https://github.com/wolpa29/homeassistant-pv-forecast/releases/download/v0.9.1/pv_forecast_planner-0.9.1.zip). Extract it into a temporary directory.
+2. Download [pv_forecast_planner-0.9.2.zip](https://github.com/wolpa29/homeassistant-pv-forecast/releases/download/v0.9.2/pv_forecast_planner-0.9.2.zip). Extract it into a temporary directory.
 3. Copy the complete `custom_components/pv_forecast_planner` folder to `/config/custom_components/pv_forecast_planner`. Replace the previous integration folder as a whole so removed files do not linger.
 4. Restart Home Assistant. For a first installation, follow the [setup steps](../README.md). For an upgrade, keep the existing entry.
 
@@ -15,6 +15,7 @@ Use the same manager (Marketplace or HACS) for updates as you used for installat
 
 Keep your existing entry, arrays and model folders. The domain `pv_forecast_planner`, action names, main card type and primary forecast entity IDs stay the same. Even if you still see “planner” in an ID, there is no load scheduling.
 
+- **InfluxDB users upgrading from 0.9.1 or earlier** · PV Forecast removes the old connection reference and uses Recorder. To resume five-minute history, [configure your own read-only access](model.md#optional-influxdb) once. Your existing InfluxDB integration, stored measurements and saved forecasts are unaffected.
 - **Before updating from 0.4.0 or earlier** · The second, conservative forecast has been removed. Switch automations using the retired `safe_forecast_power` sensor to **Power** for the site or **Forecast power** for one array. Remove `safe_entity` from card YAML and keep `entity`. For `get_forecast`, read `forecast` instead of `safe_forecast`. Review any thresholds that relied on a lower estimate. Reload the dashboard after restarting.
 - **Battery SoC Forecast** · Open **⋮ → Reconfigure** and use **Power** from the site total as the **PV forecast**.
 - **From PV Forecast Planner** · Your original array becomes **PV 1**. Give it a name and confirm its size before adding the next one.

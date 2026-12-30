@@ -4,7 +4,3 @@ ruff==0.17.8
 xgboost-cpu==3.5.0
 scikit-learn==1.10.0
 matplotlib==3.11.2
-
-# Match the optional InfluxDB integration in the Home Assistant test version.
-influxdb==5.3.2
-influxdb-client==1.50.0

@@ -49,12 +49,16 @@ def model_path(value: str) -> Path:
 
 def settings(entry: ConfigEntry) -> dict[str, Any]:
     # Old entries have a manually triggered weather automation.
-    return {
+    values = {
         c.CONF_REFRESH: 0,
         c.CONF_PEAK: 0,
         **entry.data,
         **entry.options,
     }
+    # Only the interval reader needs the connection. Keep credentials out of
+    # the general site settings used by the coordinator, arrays and forms.
+    values.pop(c.CONF_INFLUX, None)
+    return values
 
 
 def forecast_config(values: dict) -> PvForecastConfig:

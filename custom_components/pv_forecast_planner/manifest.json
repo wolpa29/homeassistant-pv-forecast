@@ -1,7 +1,7 @@
 {
   "domain": "pv_forecast_planner",
   "name": "PV Forecast",
-  "after_dependencies": ["frontend", "http", "influxdb", "recorder", "websocket_api"],
+  "after_dependencies": ["frontend", "http", "recorder", "websocket_api"],
   "categories": ["energy.solar_batteries"],
   "codeowners": ["@wolpa29"],
   "config_flow": true,
@@ -12,5 +12,5 @@
   "issue_tracker": "https://github.com/wolpa29/homeassistant-pv-forecast/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.9.1"
+  "version": "0.9.2"
 }

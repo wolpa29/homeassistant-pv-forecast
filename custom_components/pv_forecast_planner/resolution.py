@@ -116,7 +116,27 @@ class FineHistory:
     def __init__(self, hass, entry, source):
         self.hass = hass
         self.store = fine_store(hass, entry)
-        self.source = source
+        # A token rotation must not discard a valid series. Neither the cache
+        # nor the forecast fingerprints depend on a password or access token.
+        self._connection = source
+        self.source = (
+            digest(
+                {
+                    k: source.get(k)
+                    for k in (
+                        "api_version",
+                        "url",
+                        "org",
+                        "bucket",
+                        "database",
+                        "measurement",
+                        "unit_column",
+                    )
+                }
+            )
+            if source
+            else ""
+        )
         self.cache = {}
         self.loaded = {}
         self.shapes = {}
@@ -195,7 +215,9 @@ class FineHistory:
             first = begin
             if checked and begin <= checked < cutoff:
                 first = max(begin, checked - DAY)
-            rows = await async_read_influx(self.hass, self.source, meter, first, cutoff)
+            rows = await async_read_influx(
+                self.hass, self._connection, meter, first, cutoff
+            )
             new = await self.hass.async_add_executor_job(
                 _complete, rows, first, cutoff, peak
             )
