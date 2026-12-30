@@ -35,8 +35,7 @@
       "service": "mdi:refresh"
     },
     "get_forecast": {
-      "service": "mdi:chart-areaspline",
-      "description": "Return forecast power in watts with UTC timestamps."
+      "service": "mdi:chart-areaspline"
     }
   }
 }
