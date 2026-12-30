@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Offline regression checks for the pure-Python forecast and bundled model."""
 
 import json
@@ -50,7 +53,6 @@ def write_model(path, schema=1, power=1200):
         "feature_columns": ["forecast_shortwave_radiation"],
         "observed_peak_w": 5000,
         "feature_schema_version": schema,
-        "safe_prediction_factor": 0.8,
     }
     (path / "model.json").write_text(json.dumps(model))
     (path / "features.json").write_text(json.dumps(metadata))
@@ -58,7 +60,6 @@ def write_model(path, schema=1, power=1200):
         model_dir=path,
         **SITE,
         forecast_days=2,
-        safe_forecast_factor=None,
         secondary_forecast_model="icon_eu",
     )
 
@@ -85,9 +86,9 @@ def test_model_cache_and_float32(tmp_path):
     # Only metadata changes. The path is identical.
     meta = tmp_path / "features.json"
     d = json.loads(meta.read_text())
-    d.update({"safe_prediction_factor": 0.5})
+    d.update({"observed_peak_w": 4800})
     meta.write_text(json.dumps(d))
-    assert get_model(str(tmp_path)).safe_prediction_factor == 0.5
+    assert get_model(str(tmp_path)).observed_peak_w == 4800
 
 
 @pytest.mark.parametrize(
@@ -96,8 +97,8 @@ def test_model_cache_and_float32(tmp_path):
         {"observed_peak_w": float("nan")},
         {"observed_peak_w": 0},
         {"observed_peak_w": True},
-        {"safe_prediction_factor": False},
-        {"safe_prediction_factor": 1.1},
+        {"observed_peak_w": -5},
+        {"observed_peak_w": "bad"},
         {"feature_columns": ["not_a_feature"]},
         {"feature_columns": ["timestamp"]},
         {"feature_columns": ["hour", "minute"]},
@@ -134,9 +135,7 @@ def test_partial_hour_and_missing_weather(tmp_path):
     assert result.current_slot == START
     assert len(result.forecast_points) == 2
     assert result.current_power_w == 1200
-    assert result.safe_current_power_w == 960
     assert result.total_energy_kwh == pytest.approx(0.5)
-    assert result.safe_total_energy_kwh == pytest.approx(0.4)
     with (
         patch.object(
             forecast, "fetch_open_meteo_forecast", return_value=series([1, 2])
@@ -153,12 +152,7 @@ def test_night_and_panel_orientation(tmp_path):
         forecast, "fetch_open_meteo_forecast", return_value=series(range(8), night)
     ) as fetch:
         result = create_pv_forecast(cfg, now=night)
-    assert (
-        result.current_power_w
-        == result.total_energy_kwh
-        == result.safe_total_energy_kwh
-        == 0
-    )
+    assert result.current_power_w == result.total_energy_kwh == 0
     assert all(
         c.kwargs["panel"] == {"azimuth": 170.0, "tilt": 45}
         for c in fetch.call_args_list

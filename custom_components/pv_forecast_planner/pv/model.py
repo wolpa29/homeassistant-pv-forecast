@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Small, dependency-free numeric XGBoost inference for Home Assistant."""
 
 from __future__ import annotations
@@ -144,22 +147,18 @@ class PvForecastModel:
         schema = metadata.get("feature_schema_version", 1)
         if isinstance(schema, bool) or schema not in (1, 2):
             raise ValueError("Unsupported weather feature schema")
-        if any(
-            isinstance(metadata.get(field), bool)
-            for field in ("observed_peak_w", "safe_prediction_factor")
-        ):
-            raise ValueError("Power and forecast factor must be numbers")
         if metadata.get("model_objective", "reg:squarederror") != "reg:squarederror":
             raise ValueError("Unsupported prediction objective")
         try:
             peak = float(metadata["observed_peak_w"])
-            factor = float(metadata.get("safe_prediction_factor", 0.9))
-        except (KeyError, TypeError, OverflowError) as err:
-            raise ValueError(
-                "Invalid power or forecast factor in features.json"
-            ) from err
-        if not math.isfinite(peak) or peak <= 0 or not 0 <= factor <= 1:
-            raise ValueError("Invalid power or forecast factor in features.json")
+        except (KeyError, TypeError, ValueError, OverflowError) as err:
+            raise ValueError("Invalid power in features.json") from err
+        if (
+            isinstance(metadata["observed_peak_w"], bool)
+            or not math.isfinite(peak)
+            or peak <= 0
+        ):
+            raise ValueError("Invalid power in features.json")
         self.metadata = metadata
 
     @property
@@ -176,10 +175,6 @@ class PvForecastModel:
     @property
     def observed_peak_w(self) -> float:
         return float(self._meta["observed_peak_w"])
-
-    @property
-    def safe_prediction_factor(self) -> float:
-        return float(self._meta.get("safe_prediction_factor", 0.9))
 
     @property
     def feature_schema_version(self) -> int:

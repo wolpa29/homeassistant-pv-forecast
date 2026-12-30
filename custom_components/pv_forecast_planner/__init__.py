@@ -1,14 +1,22 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """PV Forecast."""
 
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_entity_registry_updated_event
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DEFAULT_NAME, DOMAIN
+from .const import CONF_PRODUCTION, DEFAULT_NAME, DOMAIN
 from .coordinator import PvEntry, PvForecastCoordinator, cache_store
 from .frontend import async_register_card
+from .history import async_register_history
+from .learning import learning_store, weather_store
+from .overlay import trace_store
+from .resolution import fine_store
 from .services import async_setup_services
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -18,6 +26,7 @@ PLATFORMS = (Platform.SENSOR,)
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register actions independently of entry load state."""
     async_setup_services(hass)
+    async_register_history(hass)
     await async_register_card(hass)
     return True
 
@@ -31,6 +40,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: PvEntry) -> bool:
     await coordinator.async_prepare()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_reload))
+    meters = [meter for meter in coordinator.production.values() if meter]
+    if meters:
+
+        @callback
+        def renamed(event):
+            old = event.data.get("old_entity_id")
+            if not old:
+                return
+            new = event.data["entity_id"]
+            for key, meter in coordinator.production.items():
+                if meter != old:
+                    continue
+                entries = hass.config_entries
+                if key == "primary":
+                    source = "options" if CONF_PRODUCTION in entry.options else "data"
+                    fields = {**getattr(entry, source), CONF_PRODUCTION: new}
+                    entries.async_update_entry(entry, **{source: fields})
+                elif sub := entry.subentries.get(key):
+                    entries.async_update_subentry(
+                        entry, sub, data={**sub.data, CONF_PRODUCTION: new}
+                    )
+                break
+
+        entry.async_on_unload(
+            async_track_entity_registry_updated_event(hass, meters, renamed)
+        )
     coordinator.async_start()
     return True
 
@@ -44,23 +79,45 @@ async def async_unload_entry(hass: HomeAssistant, entry: PvEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: PvEntry) -> None:
-    """Remove only this entry's cached curve."""
+    """Remove only the local forecast and learning caches of this site."""
     await cache_store(hass, entry).async_remove()
+    await learning_store(hass, entry).async_remove()
+    await weather_store(hass, entry).async_remove()
+    await fine_store(hass, entry).async_remove()
+    await trace_store(hass, entry).async_remove()
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: PvEntry) -> bool:
-    """Retire the 0.2.x schedule sensor while preserving the PV registry entries."""
+    """Keep normal forecast IDs, saved measurements and user names intact."""
     if entry.version > 2:
         return False
-    if entry.version == 1:
-        registry = er.async_get(hass)
-        legacy_id = f"{entry.entry_id}_load_plan"
-        for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
-            if (
-                entity.domain == "sensor"
-                and entity.platform == DOMAIN
-                and entity.unique_id == legacy_id
-            ):
-                registry.async_remove(entity.entity_id)
-        hass.config_entries.async_update_entry(entry, version=2, minor_version=1)
+    if entry.version == 2 and entry.minor_version >= 2:
+        return True
+    registry = er.async_get(hass)
+    retired = "safe_forecast_factor"
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if entity.domain != "sensor" or entity.platform != DOMAIN:
+            continue
+        uid = entity.unique_id
+        if uid == f"{entry.entry_id}_load_plan" or (
+            uid.startswith(f"{entry.entry_id}_")
+            and uid.endswith("_safe_forecast_power")
+        ):
+            registry.async_remove(entity.entity_id)
+
+    def cleaned(values):
+        return {key: value for key, value in values.items() if key != retired}
+
+    for sub in entry.subentries.values():
+        if retired in sub.data:
+            hass.config_entries.async_update_subentry(
+                entry, sub, data=cleaned(sub.data)
+            )
+    hass.config_entries.async_update_entry(
+        entry,
+        version=2,
+        minor_version=2,
+        data=cleaned(entry.data),
+        options=cleaned(entry.options),
+    )
     return True

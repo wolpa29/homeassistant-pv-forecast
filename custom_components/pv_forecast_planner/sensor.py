@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Small forecast entities with backwards-compatible live attributes."""
 
 from __future__ import annotations
@@ -17,11 +20,11 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DEFAULT_NAME, DOMAIN
 from .coordinator import PvEntry, PvForecastCoordinator
+from .settings import production_statistics_missing
 
 PARALLEL_UPDATES = 0
 POWER = {
     "forecast_power": "power",
-    "safe_forecast_power": "safe_power",
     "peak_power": "peak",
 }
 ENERGY = {
@@ -103,7 +106,9 @@ async def async_setup_entry(
 
 class ForecastSensor(CoordinatorEntity[PvForecastCoordinator], SensorEntity):
     _attr_has_entity_name = True
-    _unrecorded_attributes = frozenset({"forecast", "forecast_format"})
+    _unrecorded_attributes = frozenset(
+        {"forecast", "forecast_format", "production_entities"}
+    )
 
     def __init__(
         self,
@@ -117,6 +122,8 @@ class ForecastSensor(CoordinatorEntity[PvForecastCoordinator], SensorEntity):
         self._array_id = array_id
         self._site_id = entry.entry_id
         is_site = array_id == "total"
+        if is_site and self.key == "forecast_power":
+            self._attr_translation_key = "site_forecast_power"
         self._source = (
             self.coordinator.site if is_site else self.coordinator.arrays[array_id]
         )
@@ -128,6 +135,11 @@ class ForecastSensor(CoordinatorEntity[PvForecastCoordinator], SensorEntity):
             manufacturer=DEFAULT_NAME,
             entry_type=DeviceEntryType.SERVICE,
         )
+
+    @property
+    def suggested_object_id(self):
+        # Preserve the original default entity IDs after clarifying the label.
+        return "power" if self.key == "forecast_power" else super().suggested_object_id
 
     @property
     def available(self):
@@ -152,10 +164,17 @@ class ForecastSensor(CoordinatorEntity[PvForecastCoordinator], SensorEntity):
     @property
     def extra_state_attributes(self):
         target = self._source
-        if self.key not in ("forecast_power", "safe_forecast_power"):
+        if self.key != "forecast_power":
             return None
-        safe = self.key == "safe_forecast_power"
+        meters = self.coordinator.production
+        ids = (
+            list(meters.values())
+            if self._array_id == "total"
+            else [meters[self._array_id]]
+        )
         metadata = {
+            "production_entities": ids if all(ids) else [],
+            **self.coordinator.learning.metadata(self._array_id),
             "pv_site_id": self._site_id,
             "pv_array_id": self._array_id,
             "pv_array_name": target.name
@@ -164,15 +183,16 @@ class ForecastSensor(CoordinatorEntity[PvForecastCoordinator], SensorEntity):
             "pv_array_count": len(self.coordinator.arrays),
             "forecast_format": [
                 "datetime",
-                "safe_pv_power_w" if safe else "pv_power_w",
+                "pv_power_w",
             ],
         }
+        if any(production_statistics_missing(self.hass, meter) for meter in ids):
+            metadata["production_statistics_missing"] = True
         if not (view := target.view):
             return metadata
-        factor = target.config.safe_forecast_factor if safe else 1
 
         def kwh(value):
-            return round(value * factor, 3) if value is not None else None
+            return round(value, 3) if value is not None else None
 
         return {
             "generated_at": target.data.generated_at.isoformat(),
@@ -180,19 +200,13 @@ class ForecastSensor(CoordinatorEntity[PvForecastCoordinator], SensorEntity):
             "valid_until": view.end.isoformat(),
             "expires_at": target.expires_at.isoformat(),
             "status": target.status,
-            "total_energy_kwh": round(
-                view.safe_remaining if safe else view.remaining, 3
-            ),
+            "total_energy_kwh": round(view.remaining, 3),
             "today_remaining_kwh": kwh(view.today),
             "tomorrow_kwh": kwh(view.tomorrow),
             "next_24h_kwh": kwh(view.next_24h),
-            "peak_today_w": round(view.peak * factor, 1)
-            if view.peak is not None
-            else None,
-            "peak_today_time": view.peak_time.isoformat()
-            if view.peak_time and factor > 0
-            else None,
+            "peak_today_w": round(view.peak, 1) if view.peak is not None else None,
+            "peak_today_time": view.peak_time.isoformat() if view.peak_time else None,
             "interval_minutes": 15,
             **metadata,
-            "forecast": target.series[int(safe)],
+            "forecast": target.series,
         }

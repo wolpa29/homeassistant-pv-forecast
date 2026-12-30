@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Upgrade an existing site, add a second array and exercise the real HA registry."""
 
 import asyncio
@@ -81,7 +84,7 @@ async def _exercise(path):
                 config_entry=entry,
             )
         old_id = f"sensor.{DOMAIN}_forecast_power"
-        battery_id = f"sensor.{DOMAIN}_safe_forecast_power"
+        retired = f"sensor.{DOMAIN}_safe_forecast_power"
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         failed = set()
 
@@ -91,10 +94,9 @@ async def _exercise(path):
             t = now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0)
             w = 3000 if config.panel_azimuth_deg == 180 else 2000
             points = tuple(
-                PvForecastPoint(t + timedelta(minutes=15 * i), w, w * 0.9)
-                for i in range(192)
+                PvForecastPoint(t + timedelta(minutes=15 * i), w) for i in range(192)
             )
-            return PvForecastResult(now, t, w, w * 0.9, w * 0.048, w * 0.0432, points)
+            return PvForecastResult(now, t, w, w * 0.048, points)
 
         async def settle():
             await hass.async_block_till_done()
@@ -135,10 +137,10 @@ async def _exercise(path):
             assert await entries.async_set_disabled_by(uid, None)
             await settle()
             assert entry.title == "PV Forecast"
-            assert len(hass.states.async_all("sensor")) == 9
-            assert (
-                state(old_id).state == "3000.0" and state(battery_id).state == "2700.0"
-            )
+            assert len(hass.states.async_all("sensor")) == 8
+            assert state(old_id).state == "3000.0"
+            assert not registry.async_get(retired) and not hass.states.get(retired)
+            assert "safe_forecast_factor" not in entry.data
             # Load the previous 0.3.0 single-curve cache directly on upgrade.
             store = entry.runtime_data.store
             await store.async_save((await store.async_load())["arrays"]["primary"])
@@ -167,13 +169,8 @@ async def _exercise(path):
             car = sensor(sid)
             roof = sensor("primary")
             assert registry.async_get(car).config_subentry_id == sid
-            assert len(hass.states.async_all("sensor")) == 27
-            assert (
-                state(old_id).state
-                == state(battery_id).state
-                == state(car).state
-                == "unavailable"
-            )
+            assert len(hass.states.async_all("sensor")) == 24
+            assert state(old_id).state == state(car).state == "unavailable"
             assert state(roof).state == "3000.0"
             assert (await read(roof))["forecast"][0][1] == 3000
             with pytest.raises(HomeAssistantError):
@@ -182,16 +179,16 @@ async def _exercise(path):
             failed.clear()
             await refresh()
             assert state(old_id).state == "4000.0"
-            assert state(battery_id).state == "3600.0"
             assert state(car).state == "1000.0"
             assert state(old_id).attributes["pv_array_count"] == 2
             assert state(old_id).attributes["pv_array_id"] == "total"
             assert state(car).attributes["pv_array_name"] == "Carport"
             assert state(car).attributes["pv_array_id"] == sid
             assert state(roof).attributes["pv_array_id"] == "primary"
-            assert state(battery_id).attributes["next_24h_kwh"] == 86.4
+            assert state(old_id).attributes["next_24h_kwh"] == 96
             assert (await read())["forecast"][0][1] == 4000
-            assert (await read(car))["safe_forecast"][0][1] == 900
+            assert (await read(car))["forecast"][0][1] == 1000
+            assert "safe_forecast" not in await read(car)
             with pytest.raises(HomeAssistantError):
                 await read("sensor.not_a_forecast")
             result = await energy.async_get_solar_forecast(hass, uid)
@@ -215,7 +212,6 @@ async def _exercise(path):
                 await read()
             assert await energy.async_get_solar_forecast(hass, uid) is None
             await entry.runtime_data._tick(now)
-            assert state(battery_id).state == "unavailable"
             assert state(roof).state == "3000.0"
             failed.clear()
             await refresh()
@@ -223,12 +219,11 @@ async def _exercise(path):
             assert entries.async_remove_subentry(entry, sid)
             await settle()
             assert state(old_id).state == "3000.0"
-            assert state(battery_id).state == "2700.0"
             assert not registry.async_get(car) and not registry.async_get(roof)
             assert not dr.async_get(hass).async_get_device_by_identifier(
                 (DOMAIN, f"{uid}_primary"), uid
             )
-            assert len(hass.states.async_all("sensor")) == 9
+            assert len(hass.states.async_all("sensor")) == 8
             assert await entries.async_unload(uid)
     finally:
         await hass.async_stop(force=True)

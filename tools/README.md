@@ -1,6 +1,8 @@
 # Train a forecast for your roof
 
-The [integration](../README.md) includes an example model. To train your own, you need 15-minute PV readings and a computer outside Home Assistant.
+To train your own **XGBoost** model, you'll need 15-minute PV readings and a separate computer.
+
+I would start with [Learn from my PV system](../docs/model.md#set-up-local-learning) and [optional InfluxDB readings](../docs/model.md#optional-influxdb). That runs inside Home Assistant. The steps below are only for a separate XGBoost model.
 
 ## 1. Set up your site
 
@@ -80,4 +82,4 @@ The chronological split is 70% training, 15% validation and 15% testing. In `mod
 2. Open **PV Forecast → Configure → Site and model → Load my own model**. Enter the folder path and match your site, time zone and panel angles.
 3. Under **Forecast and refresh**, select the same secondary weather model.
 
-Historical scores can't predict day-ahead accuracy. Save today's forecast for tomorrow and compare it with tomorrow's readings. More on [weather files and timing](../docs/model.md).
+Add a PV power sensor to compare forecasts under **History → Day before**. The sensor supplies measurements for that comparison. To update the XGBoost model, train it again and install the new pair of files. See [weather files and timing](../docs/model.md#weather-files).

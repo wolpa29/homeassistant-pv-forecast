@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Trainiert das finale XGBoost-Modell fuer die PV-Leistungsprognose."""
 
 import csv
@@ -20,7 +23,6 @@ from config.settings import (
     ML_DATASET_OUTPUT,
     MODEL_DIR,
     NEIGHBOR_OFFSETS,
-    SAFE_PREDICTION_FACTOR,
     SAVE_FEATURE_IMPORTANCE,
     USE_NEIGHBOR_DELTAS,
     USE_NEIGHBOR_FEATURES,
@@ -197,8 +199,6 @@ def create_model():
 
     if XGB_OBJECTIVE != "reg:squarederror":
         raise ValueError("Only reg:squarederror is supported by Home Assistant")
-    if not 0 <= SAFE_PREDICTION_FACTOR <= 1:
-        raise ValueError("SAFE_PREDICTION_FACTOR must be in [0,1]")
     return XGBRegressor(
         objective=XGB_OBJECTIVE,
         **MODEL_PARAMS,
@@ -214,10 +214,6 @@ def predict_split(model, split_data):
             model.predict(split_data["features"]), split_data["night"], strict=True
         )
     ]
-
-
-def safe_predictions(predictions):
-    return [max(0.0, prediction * SAFE_PREDICTION_FACTOR) for prediction in predictions]
 
 
 def metric_values(target, predictions, mask=None):
@@ -284,7 +280,7 @@ def save_feature_importance(model, feature_columns):
     return importance_path
 
 
-def save_test_predictions(split_data, predictions, safe_values):
+def save_test_predictions(split_data, predictions):
     DIAGNOSTICS_DIR.mkdir(parents=True, exist_ok=True)
     predictions_path = DIAGNOSTICS_DIR / "test_predictions.csv"
     with predictions_path.open("w", encoding="utf-8", newline="") as file:
@@ -294,13 +290,9 @@ def save_test_predictions(split_data, predictions, safe_values):
                 "timestamp",
                 "actual_w",
                 "predicted_w",
-                "safe_predicted_w",
                 "error_w",
-                "safe_error_w",
                 "over_w",
                 "under_w",
-                "safe_over_w",
-                "safe_under_w",
                 "forecast_shortwave_radiation",
                 "icon_shortwave_radiation",
             ]
@@ -316,27 +308,22 @@ def save_test_predictions(split_data, predictions, safe_values):
             if "forecast_shortwave_radiation" in feature_columns
             else None
         )
-        for timestamp, actual, prediction, safe_prediction, features in zip(
+        for timestamp, actual, prediction, features in zip(
             split_data["timestamps"],
             split_data["target"],
             predictions,
-            safe_values,
             split_data["features"],
+            strict=True,
         ):
             error = prediction - actual
-            safe_error = safe_prediction - actual
             writer.writerow(
                 [
                     timestamp,
                     actual,
                     prediction,
-                    safe_prediction,
                     error,
-                    safe_error,
                     max(0.0, error),
                     max(0.0, -error),
-                    max(0.0, safe_error),
-                    max(0.0, -safe_error),
                     features[forecast_radiation_index]
                     if forecast_radiation_index is not None
                     else "",
@@ -349,7 +336,7 @@ def save_test_predictions(split_data, predictions, safe_values):
 
 
 def plot_test_predictions(
-    timestamps, actual_values, predicted_values, safe_values, max_daily_plots=5
+    timestamps, actual_values, predicted_values, max_daily_plots=5
 ):
     PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -357,22 +344,19 @@ def plot_test_predictions(
         timestamps,
         actual_values,
         predicted_values,
-        safe_values,
         PLOTS_DIR / "test_all.png",
         "XGBoost Neighbor Testzeitraum: Ist vs. Prognose",
     )
 
     rows_by_date = {}
-    for timestamp, actual, predicted, safe_prediction in zip(
+    for timestamp, actual, predicted in zip(
         timestamps,
         actual_values,
         predicted_values,
-        safe_values,
+        strict=True,
     ):
         date = timestamp.split(" ", 1)[0]
-        rows_by_date.setdefault(date, []).append(
-            (timestamp, actual, predicted, safe_prediction)
-        )
+        rows_by_date.setdefault(date, []).append((timestamp, actual, predicted))
 
     selected_dates = random.Random(XGB_RANDOM_STATE).sample(
         sorted(rows_by_date),
@@ -380,20 +364,17 @@ def plot_test_predictions(
     )
     for date in selected_dates:
         day_rows = rows_by_date[date]
-        day_timestamps, day_actual, day_predicted, day_safe = zip(*day_rows)
+        day_timestamps, day_actual, day_predicted = zip(*day_rows)
         plot_curve(
             day_timestamps,
             day_actual,
             day_predicted,
-            day_safe,
             PLOTS_DIR / f"test_day_{date}.png",
             f"XGBoost Neighbor {date}: Ist vs. Prognose",
         )
 
 
-def plot_curve(
-    timestamps, actual_values, predicted_values, safe_values, output_path, title
-):
+def plot_curve(timestamps, actual_values, predicted_values, output_path, title):
     import matplotlib
 
     matplotlib.use("Agg")
@@ -403,7 +384,6 @@ def plot_curve(
     plt.figure(figsize=(14, 6), facecolor="white")
     plt.plot(times, actual_values, label="Ist", linewidth=1.8)
     plt.plot(times, predicted_values, label="Prognose", linewidth=1.8)
-    plt.plot(times, safe_values, label="Safe Prognose", linewidth=1.6, linestyle="--")
     plt.title(title)
     plt.xlabel("Zeit")
     plt.ylabel("PV-Leistung (W)")
@@ -431,7 +411,6 @@ def save_model_artifacts(
         "use_neighbor_deltas": USE_NEIGHBOR_DELTAS,
         "neighbor_offsets": NEIGHBOR_OFFSETS,
         "neighbor_base_columns": NEIGHBOR_BASE_COLUMNS,
-        "safe_prediction_factor": SAFE_PREDICTION_FACTOR,
         "model_objective": XGB_OBJECTIVE,
         "observed_peak_w": observed_peak_w,
     }
@@ -506,49 +485,34 @@ def main():
 
     metrics = {}
     predictions_by_split = {}
-    safe_predictions_by_split = {}
     for split_name, split_data in splits.items():
         predictions = predict_split(model, split_data)
-        safe_values = safe_predictions(predictions)
         predictions_by_split[split_name] = predictions
-        safe_predictions_by_split[split_name] = safe_values
         split_metrics = evaluate_split(split_data, predictions)
-        safe_metrics = evaluate_split(split_data, safe_values)
-        metrics[split_name] = {
-            "expected": split_metrics,
-            "safe": safe_metrics,
-        }
+        metrics[split_name] = {"expected": split_metrics}
         all_metrics = split_metrics["all"]
-        safe_all_metrics = safe_metrics["all"]
         daylight_metrics = split_metrics["daylight"]
         active_metrics = split_metrics["active_pv"]
         print(
             f"{split_name}: "
             f"All MAE={all_metrics['mae_w']:.2f} W, RMSE={all_metrics['rmse_w']:.2f} W | "
             f"Over={all_metrics['over_mae_w']:.2f} W, Under={all_metrics['under_mae_w']:.2f} W | "
-            f"Safe MAE={safe_all_metrics['mae_w']:.2f} W, "
-            f"Safe Over={safe_all_metrics['over_mae_w']:.2f} W, "
-            f"Safe Under={safe_all_metrics['under_mae_w']:.2f} W | "
             f"Day MAE={daylight_metrics['mae_w']:.2f} W | "
             f"Active MAE={active_metrics['mae_w']:.2f} W"
         )
 
     test_predictions = predictions_by_split["test"]
-    test_safe_predictions = safe_predictions_by_split["test"]
     plot_test_predictions(
         splits["test"]["timestamps"],
         splits["test"]["target"],
         test_predictions,
-        test_safe_predictions,
     )
     importance_path = (
         save_feature_importance(model, data["feature_columns"])
         if SAVE_FEATURE_IMPORTANCE
         else None
     )
-    predictions_path = save_test_predictions(
-        splits["test"], test_predictions, test_safe_predictions
-    )
+    predictions_path = save_test_predictions(splits["test"], test_predictions)
     sample = data["features"][:: max(1, len(rows) // 32)]
     model_path = save_model_artifacts(
         model, data["feature_columns"], metrics, observed_peak_w, schema_version, sample

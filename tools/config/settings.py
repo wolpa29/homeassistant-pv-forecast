@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Zentrale Einstellungen fuer das PV-Forecast-Projekt."""
 
 import os
@@ -140,7 +143,6 @@ USE_NEIGHBOR_FEATURES = env_str("USE_NEIGHBOR_FEATURES", "true").lower() == "tru
 USE_NEIGHBOR_DELTAS = env_str("USE_NEIGHBOR_DELTAS", "true").lower() == "true"
 NEIGHBOR_OFFSETS = env_int_list("NEIGHBOR_OFFSETS", (-4, -2, -1, 1, 2, 4))
 ACTIVE_PV_THRESHOLD_W = env_float("ACTIVE_PV_THRESHOLD_W", 200.0)
-SAFE_PREDICTION_FACTOR = env_float("SAFE_PREDICTION_FACTOR", 0.90)
 SAVE_FEATURE_IMPORTANCE = env_str("SAVE_FEATURE_IMPORTANCE", "true").lower() == "true"
 
 # Tatsaechliche historische Wetterwerte/Reanalyse. Diese sind stuendlich und

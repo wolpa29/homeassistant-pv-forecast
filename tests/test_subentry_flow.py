@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Exercise the Home Assistant array flows without weather or live devices."""
 
 import asyncio
@@ -29,11 +32,12 @@ async def _exercise(path):
         await hass.async_start()
 
         initial = await entries.flow.async_init(DOMAIN, context={"source": "user"})
-        defaults = initial["data_schema"]({})
+        angles = {"panel_azimuth_deg": 210, "panel_tilt_deg": 30}
+        defaults = initial["data_schema"](angles)
         assert defaults["name"] == "PV Forecast"
         assert defaults["array_name"] == "PV 1"
         invalid = await entries.flow.async_configure(
-            initial["flow_id"], {"array_name": " "}
+            initial["flow_id"], {"array_name": " ", **angles}
         )
         assert invalid["errors"]["array_name"] == "invalid_name"
         entries.flow.async_abort(initial["flow_id"])
@@ -56,7 +60,7 @@ async def _exercise(path):
                 "forecast_days": 2,
                 "secondary_forecast_model": "icon_eu",
             },
-            options={"refresh_hours": 0, "safe_forecast_factor": 0.85},
+            options={"refresh_hours": 0},
             title="PV Forecast Planner",
             unique_id=DOMAIN,
             source="user",
@@ -87,7 +91,7 @@ async def _exercise(path):
 
         fid = await start()
         for name, reason in [(" ", "invalid_name"), (" pv 1 ", "duplicate_name")]:
-            error = await flows.async_configure(fid, {"array_name": name})
+            error = await flows.async_configure(fid, {"array_name": name, **angles})
             assert error["errors"]["array_name"] == reason
         model = await flows.async_configure(
             fid,
@@ -99,7 +103,7 @@ async def _exercise(path):
         with pytest.raises(vol.Invalid):
             model["data_schema"]({})
         pending = await start()
-        await flows.async_configure(pending, {"array_name": "carport"})
+        await flows.async_configure(pending, {"array_name": "carport", **angles})
         await flows.async_configure(fid, {"system_peak_w": 2400})
         # Another open configuration cannot add the same name.
         conflict = await flows.async_configure(pending, {"system_peak_w": 3000})
@@ -132,7 +136,7 @@ async def _exercise(path):
         await entries.options.async_configure(sfid, {})
         await hass.async_block_till_done()
         assert entry.options["array_name"] == "Roof"
-        assert entry.options["safe_forecast_factor"] == 0.85
+        assert "safe_forecast_factor" not in entry.options
         assert entry.options["refresh_hours"] == 0
         assert entry.options["panel_azimuth_deg"] == 170
 
@@ -149,10 +153,10 @@ async def _exercise(path):
         assert entry.subentries[array_id].data["panel_tilt_deg"] == 8
 
         fid = await start()
-        invalid = await flows.async_configure(fid, {"array_name": "GARAGE"})
+        invalid = await flows.async_configure(fid, {"array_name": "GARAGE", **angles})
         assert invalid["errors"]["array_name"] == "duplicate_name"
         await flows.async_configure(
-            fid, {"array_name": "South", "model_source": "local"}
+            fid, {"array_name": "South", "model_source": "local", **angles}
         )
         for value, key, reason in [
             ("relative", "model_dir", "absolute_path"),

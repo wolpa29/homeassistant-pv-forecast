@@ -15,37 +15,66 @@
           "model_source": "Prognosemodell"
         },
         "data_description": {
-          "panel_azimuth_deg": "0° Nord · 90° Ost · 180° Süd · 270° West",
-          "panel_tilt_deg": "0° flach · 90° senkrecht",
+          "panel_azimuth_deg": "In welche Richtung zeigen die Module? 0° Nord · 90° Ost · 180° Süd · 270° West",
+          "panel_tilt_deg": "Winkel zur Waagerechten. 0° flach · 90° senkrecht",
           "timezone": "Zum Beispiel Europe/Vienna",
-          "array_name": "Zum Beispiel Dach. Weitere Anlagen wie einen Carport kannst du später hinzufügen."
+          "array_name": "Zum Beispiel Dach. Weitere Anlagen wie einen Carport kannst du später hinzufügen.",
+          "model_source": "Beim lernenden Modell kannst du im nächsten Schritt eine zweite Dachfläche ergänzen. Gib hier die Winkel der ersten Fläche ein."
         }
       },
       "model": {
         "title": "Modell einrichten",
         "data": {
-          "system_peak_w": "Spitzenleistung dieser PV-Anlage",
-          "model_dir": "Ordner mit model.json und features.json"
+          "system_peak_w": "Gesamte Modulleistung",
+          "model_dir": "Ordner mit model.json und features.json",
+          "inverter_limit_w": "Leistungsgrenze des Wechselrichters",
+          "production_entity": "Sensor für die PV-Leistung"
         },
         "data_description": {
-          "system_peak_w": "Gib nur die Leistung dieser Anlage in Watt ein. Das Beispielmodell skaliert die Prognose einer Anlage mit 8.960 W.",
-          "model_dir": "Absoluter Pfad im Home-Assistant-System. Die beiden Dateien werden lokal geprüft."
+          "system_peak_w": "Addiere die Nennleistung aller Module dieser Anlage. Für 6 kWp gibst du 6000 ein.",
+          "model_dir": "Absoluter Pfad im Home-Assistant-System. Die beiden Dateien werden lokal geprüft.",
+          "inverter_limit_w": "Bei einem Wechselrichter mit 5 kW gibst du 5000 ein. Bei 0 gilt die Modulleistung.",
+          "production_entity": "Wähle die aktuelle Erzeugungsleistung dieser Anlage in W oder kW. Ohne Sensor rechnet das lernende Modell mit Sonnenstand und Wetter. Die anderen Modelle nutzen den Sensor nur zum Vergleich."
         },
-        "description": "Verwende ein Modell, das nur die erste Anlage abbildet. Ein Modell für den gesamten Standort würde weitere Anlagen doppelt zählen."
+        "description": "Die Berechnung läuft in Home Assistant. Open-Meteo erhält für aktuelle und frühere Wetterprognosen die Standortkoordinaten, bei manchen importierten Modellen auch die Modulwinkel.",
+        "sections": {
+          "second_plane": {
+            "name": "Zweite Dachfläche am selben Wechselrichter",
+            "description": "Für zwei Ausrichtungen mit gemeinsamem Sensor. Die erste Fläche erhält die restliche Leistung. Leere alle drei Felder, um die zweite Fläche zu entfernen.",
+            "data": {
+              "second_peak_w": "Modulleistung der zweiten Fläche",
+              "second_azimuth_deg": "Ausrichtung der zweiten Fläche",
+              "second_tilt_deg": "Neigung der zweiten Fläche"
+            },
+            "data_description": {
+              "second_peak_w": "Bei 6 kWp Ost und 4 kWp West gibst du oben 10000 und hier 4000 ein.",
+              "second_azimuth_deg": "0° Nord · 90° Ost · 180° Süd · 270° West",
+              "second_tilt_deg": "0° flach · 90° senkrecht"
+            }
+          }
+        }
       },
       "forecast": {
         "title": "Prognose und Aktualisierung",
         "data": {
           "forecast_days": "Kalendertage ab heute",
-          "safe_forecast_factor": "Faktor für vorsichtige Prognose",
           "refresh_hours": "Wetter aktualisieren alle",
-          "secondary_forecast_model": "Zweites Wettermodell"
+          "secondary_forecast_model": "Zweites Wettermodell",
+          "influx_entry_id": "Quelle für 5-Minuten-Werte"
         },
         "data_description": {
-          "forecast_days": "Die Prognose endet früher, wenn Wetterwerte fehlen.",
-          "safe_forecast_factor": "0,90 verwendet 90 % der erwarteten Leistung.",
+          "forecast_days": "Zwei Tage umfassen heute und morgen. Bis zu sieben Tage sind möglich. Die Prognose endet früher, wenn Wetterwerte fehlen.",
           "refresh_hours": "0 für eigene Automationen. Fehlt beim Start eine gültige Prognose, wird sie einmal abgerufen.",
-          "secondary_forecast_model": "Passend zum Training auswählen. Das Beispiel nutzt ICON-EU."
+          "secondary_forecast_model": "Wähle ein Modell für deine Region. Bei einem trainierten Modell muss es zum Training passen. Das Beispiel nutzt ICON-EU.",
+          "influx_entry_id": "Home Assistant Recorder ist die Voreinstellung für alle Anlagen. Wähle InfluxDB, wenn deine PV-Sensoren dort gespeichert sind und der Zugang Leserechte hat. Fehlen Daten, springt der Recorder ein."
+        }
+      },
+      "statistics": {
+        "title": "Aufzeichnung prüfen",
+        "description": "Für `{entity_id}` fehlen möglicherweise neue Messwerte im Verlauf. Prüfe, ob der Recorder den Sensor erfasst und seine Zustandsklasse `measurement` ist. Die Prognose funktioniert auch ohne diese Statistik.",
+        "menu_options": {
+          "model": "Sensor ändern",
+          "keep_sensor": "Sensor trotzdem verwenden"
         }
       }
     },
@@ -56,7 +85,12 @@
       "absolute_path": "Ein absoluter Pfad ist erforderlich.",
       "invalid_geometry": "Prüfe Standort und Winkel.",
       "invalid_timezone": "Diese Zeitzone ist unbekannt.",
-      "duplicate_name": "Dieser Name ist bereits vergeben. Wähle einen anderen Namen."
+      "duplicate_name": "Dieser Name ist bereits vergeben. Wähle einen anderen Namen.",
+      "invalid_production": "Wähle einen aktiven Sensor für die tatsächliche PV-Leistung in W oder kW.",
+      "duplicate_production": "Eine andere Anlage verwendet diesen Sensor bereits. Wähle einen eigenen Sensor oder lass das Feld leer.",
+      "influx_unavailable": "InfluxDB ist nicht mehr verfügbar. Wähle den Recorder oder versuche es später erneut.",
+      "incomplete_second_plane": "Trage Leistung, Ausrichtung und Neigung der zweiten Dachfläche ein oder leere alle drei Felder.",
+      "invalid_second_peak": "Die Leistung der zweiten Fläche muss kleiner als die gesamte Modulleistung sein."
     },
     "abort": {
       "already_configured": "Diese Anlage ist bereits eingerichtet."
@@ -82,38 +116,67 @@
           "model_source": "Prognosemodell"
         },
         "data_description": {
-          "panel_azimuth_deg": "0° Nord · 90° Ost · 180° Süd · 270° West",
-          "panel_tilt_deg": "0° flach · 90° senkrecht",
+          "panel_azimuth_deg": "In welche Richtung zeigen die Module? 0° Nord · 90° Ost · 180° Süd · 270° West",
+          "panel_tilt_deg": "Winkel zur Waagerechten. 0° flach · 90° senkrecht",
           "timezone": "Zum Beispiel Europe/Vienna",
-          "array_name": "Zum Beispiel Dach. Weitere Anlagen wie einen Carport kannst du später hinzufügen."
+          "array_name": "Zum Beispiel Dach. Weitere Anlagen wie einen Carport kannst du später hinzufügen.",
+          "model_source": "Beim lernenden Modell kannst du im nächsten Schritt eine zweite Dachfläche ergänzen. Gib hier die Winkel der ersten Fläche ein."
         }
       },
       "forecast": {
         "title": "Prognose und Aktualisierung",
         "data": {
           "forecast_days": "Kalendertage ab heute",
-          "safe_forecast_factor": "Faktor für vorsichtige Prognose",
           "refresh_hours": "Wetter aktualisieren alle",
-          "secondary_forecast_model": "Zweites Wettermodell"
+          "secondary_forecast_model": "Zweites Wettermodell",
+          "influx_entry_id": "Quelle für 5-Minuten-Werte"
         },
         "data_description": {
-          "forecast_days": "Die Prognose endet früher, wenn Wetterwerte fehlen.",
-          "safe_forecast_factor": "0,90 verwendet 90 % der erwarteten Leistung.",
+          "forecast_days": "Zwei Tage umfassen heute und morgen. Bis zu sieben Tage sind möglich. Die Prognose endet früher, wenn Wetterwerte fehlen.",
           "refresh_hours": "0 für eigene Automationen. Fehlt beim Start eine gültige Prognose, wird sie einmal abgerufen.",
-          "secondary_forecast_model": "Passend zum Training auswählen. Das Beispiel nutzt ICON-EU."
+          "secondary_forecast_model": "Wähle ein Modell für deine Region. Bei einem trainierten Modell muss es zum Training passen. Das Beispiel nutzt ICON-EU.",
+          "influx_entry_id": "Home Assistant Recorder ist die Voreinstellung für alle Anlagen. Wähle InfluxDB, wenn deine PV-Sensoren dort gespeichert sind und der Zugang Leserechte hat. Fehlen Daten, springt der Recorder ein."
         }
       },
       "model": {
         "title": "Modell einrichten",
         "data": {
-          "system_peak_w": "Spitzenleistung dieser PV-Anlage",
-          "model_dir": "Ordner mit model.json und features.json"
+          "system_peak_w": "Gesamte Modulleistung",
+          "model_dir": "Ordner mit model.json und features.json",
+          "inverter_limit_w": "Leistungsgrenze des Wechselrichters",
+          "production_entity": "Sensor für die PV-Leistung"
         },
         "data_description": {
-          "system_peak_w": "Gib nur die Leistung dieser Anlage in Watt ein. Das Beispielmodell skaliert die Prognose einer Anlage mit 8.960 W.",
-          "model_dir": "Absoluter Pfad im Home-Assistant-System. Die beiden Dateien werden lokal geprüft."
+          "system_peak_w": "Addiere die Nennleistung aller Module dieser Anlage. Für 6 kWp gibst du 6000 ein.",
+          "model_dir": "Absoluter Pfad im Home-Assistant-System. Die beiden Dateien werden lokal geprüft.",
+          "inverter_limit_w": "Bei einem Wechselrichter mit 5 kW gibst du 5000 ein. Bei 0 gilt die Modulleistung.",
+          "production_entity": "Wähle die aktuelle Erzeugungsleistung dieser Anlage in W oder kW. Ohne Sensor rechnet das lernende Modell mit Sonnenstand und Wetter. Die anderen Modelle nutzen den Sensor nur zum Vergleich."
         },
-        "description": "Verwende ein Modell, das nur die erste Anlage abbildet. Ein Modell für den gesamten Standort würde weitere Anlagen doppelt zählen."
+        "description": "Die Berechnung läuft in Home Assistant. Open-Meteo erhält für aktuelle und frühere Wetterprognosen die Standortkoordinaten, bei manchen importierten Modellen auch die Modulwinkel.",
+        "sections": {
+          "second_plane": {
+            "name": "Zweite Dachfläche am selben Wechselrichter",
+            "description": "Für zwei Ausrichtungen mit gemeinsamem Sensor. Die erste Fläche erhält die restliche Leistung. Leere alle drei Felder, um die zweite Fläche zu entfernen.",
+            "data": {
+              "second_peak_w": "Modulleistung der zweiten Fläche",
+              "second_azimuth_deg": "Ausrichtung der zweiten Fläche",
+              "second_tilt_deg": "Neigung der zweiten Fläche"
+            },
+            "data_description": {
+              "second_peak_w": "Bei 6 kWp Ost und 4 kWp West gibst du oben 10000 und hier 4000 ein.",
+              "second_azimuth_deg": "0° Nord · 90° Ost · 180° Süd · 270° West",
+              "second_tilt_deg": "0° flach · 90° senkrecht"
+            }
+          }
+        }
+      },
+      "statistics": {
+        "title": "Aufzeichnung prüfen",
+        "description": "Für `{entity_id}` fehlen möglicherweise neue Messwerte im Verlauf. Prüfe, ob der Recorder den Sensor erfasst und seine Zustandsklasse `measurement` ist. Die Prognose funktioniert auch ohne diese Statistik.",
+        "menu_options": {
+          "model": "Sensor ändern",
+          "keep_sensor": "Sensor trotzdem verwenden"
+        }
       }
     },
     "error": {
@@ -123,7 +186,12 @@
       "absolute_path": "Ein absoluter Pfad ist erforderlich.",
       "invalid_geometry": "Prüfe Standort und Winkel.",
       "invalid_timezone": "Diese Zeitzone ist unbekannt.",
-      "duplicate_name": "Dieser Name ist bereits vergeben. Wähle einen anderen Namen."
+      "duplicate_name": "Dieser Name ist bereits vergeben. Wähle einen anderen Namen.",
+      "invalid_production": "Wähle einen aktiven Sensor für die tatsächliche PV-Leistung in W oder kW.",
+      "duplicate_production": "Eine andere Anlage verwendet diesen Sensor bereits. Wähle einen eigenen Sensor oder lass das Feld leer.",
+      "influx_unavailable": "InfluxDB ist nicht mehr verfügbar. Wähle den Recorder oder versuche es später erneut.",
+      "incomplete_second_plane": "Trage Leistung, Ausrichtung und Neigung der zweiten Dachfläche ein oder leere alle drei Felder.",
+      "invalid_second_peak": "Die Leistung der zweiten Fläche muss kleiner als die gesamte Modulleistung sein."
     }
   },
   "config_subentries": {
@@ -144,8 +212,9 @@
             "model_source": "Prognosemodell"
           },
           "data_description": {
-            "panel_azimuth_deg": "0° Nord · 90° Ost · 180° Süd · 270° West",
-            "panel_tilt_deg": "0° flach · 90° senkrecht"
+            "panel_azimuth_deg": "In welche Richtung zeigen die Module? 0° Nord · 90° Ost · 180° Süd · 270° West",
+            "panel_tilt_deg": "Winkel zur Waagerechten. 0° flach · 90° senkrecht",
+            "model_source": "Beim lernenden Modell kannst du im nächsten Schritt eine zweite Dachfläche ergänzen. Gib hier die Winkel der ersten Fläche ein."
           }
         },
         "reconfigure": {
@@ -158,21 +227,50 @@
             "model_source": "Prognosemodell"
           },
           "data_description": {
-            "panel_azimuth_deg": "0° Nord · 90° Ost · 180° Süd · 270° West",
-            "panel_tilt_deg": "0° flach · 90° senkrecht"
+            "panel_azimuth_deg": "In welche Richtung zeigen die Module? 0° Nord · 90° Ost · 180° Süd · 270° West",
+            "panel_tilt_deg": "Winkel zur Waagerechten. 0° flach · 90° senkrecht",
+            "model_source": "Beim lernenden Modell kannst du im nächsten Schritt eine zweite Dachfläche ergänzen. Gib hier die Winkel der ersten Fläche ein."
           }
         },
         "model": {
           "title": "Modell einrichten",
           "data": {
-            "system_peak_w": "Spitzenleistung dieser PV-Anlage",
-            "model_dir": "Ordner mit model.json und features.json"
+            "system_peak_w": "Gesamte Modulleistung",
+            "model_dir": "Ordner mit model.json und features.json",
+            "inverter_limit_w": "Leistungsgrenze des Wechselrichters",
+            "production_entity": "Sensor für die PV-Leistung"
           },
           "data_description": {
-            "system_peak_w": "Gib nur die Leistung dieser Anlage in Watt ein. Das Beispielmodell skaliert die Prognose einer Anlage mit 8.960 W.",
-            "model_dir": "Absoluter Pfad im Home-Assistant-System. Die beiden Dateien werden lokal geprüft."
+            "system_peak_w": "Addiere die Nennleistung aller Module dieser Anlage. Für 6 kWp gibst du 6000 ein.",
+            "model_dir": "Absoluter Pfad im Home-Assistant-System. Die beiden Dateien werden lokal geprüft.",
+            "inverter_limit_w": "Bei einem Wechselrichter mit 5 kW gibst du 5000 ein. Bei 0 gilt die Modulleistung.",
+            "production_entity": "Wähle die aktuelle Erzeugungsleistung dieser Anlage in W oder kW. Ohne Sensor rechnet das lernende Modell mit Sonnenstand und Wetter. Die anderen Modelle nutzen den Sensor nur zum Vergleich."
           },
-          "description": "Nutze ein Modell nur für diese Anlage. Ihre Prognose wird zur Gesamtprognose addiert."
+          "description": "Die Berechnung läuft in Home Assistant. Open-Meteo erhält für aktuelle und frühere Wetterprognosen die Standortkoordinaten, bei manchen importierten Modellen auch die Modulwinkel.",
+          "sections": {
+            "second_plane": {
+              "name": "Zweite Dachfläche am selben Wechselrichter",
+              "description": "Für zwei Ausrichtungen mit gemeinsamem Sensor. Die erste Fläche erhält die restliche Leistung. Leere alle drei Felder, um die zweite Fläche zu entfernen.",
+              "data": {
+                "second_peak_w": "Modulleistung der zweiten Fläche",
+                "second_azimuth_deg": "Ausrichtung der zweiten Fläche",
+                "second_tilt_deg": "Neigung der zweiten Fläche"
+              },
+              "data_description": {
+                "second_peak_w": "Bei 6 kWp Ost und 4 kWp West gibst du oben 10000 und hier 4000 ein.",
+                "second_azimuth_deg": "0° Nord · 90° Ost · 180° Süd · 270° West",
+                "second_tilt_deg": "0° flach · 90° senkrecht"
+              }
+            }
+          }
+        },
+        "statistics": {
+          "title": "Aufzeichnung prüfen",
+          "description": "Für `{entity_id}` fehlen möglicherweise neue Messwerte im Verlauf. Prüfe, ob der Recorder den Sensor erfasst und seine Zustandsklasse `measurement` ist. Die Prognose funktioniert auch ohne diese Statistik.",
+          "menu_options": {
+            "model": "Sensor ändern",
+            "keep_sensor": "Sensor trotzdem verwenden"
+          }
         }
       },
       "error": {
@@ -180,7 +278,11 @@
         "invalid_model": "Das Modell lässt sich nicht laden. Prüfe Ordner, Dateien und Modellformat.",
         "absolute_path": "Ein absoluter Pfad ist erforderlich.",
         "invalid_geometry": "Prüfe Standort und Winkel.",
-        "duplicate_name": "Dieser Name ist bereits vergeben. Wähle einen anderen Namen."
+        "duplicate_name": "Dieser Name ist bereits vergeben. Wähle einen anderen Namen.",
+        "invalid_production": "Wähle einen aktiven Sensor für die tatsächliche PV-Leistung in W oder kW.",
+        "duplicate_production": "Eine andere Anlage verwendet diesen Sensor bereits. Wähle einen eigenen Sensor oder lass das Feld leer.",
+        "incomplete_second_plane": "Trage Leistung, Ausrichtung und Neigung der zweiten Dachfläche ein oder leere alle drei Felder.",
+        "invalid_second_peak": "Die Leistung der zweiten Fläche muss kleiner als die gesamte Modulleistung sein."
       },
       "abort": {
         "array_removed": "Diese PV-Anlage wurde bereits entfernt."
@@ -190,6 +292,7 @@
   "selector": {
     "model_source": {
       "options": {
+        "adaptive": "Aus meiner PV-Erzeugung lernen (empfohlen)",
         "example": "Beispielmodell anpassen",
         "local": "Eigenes Modell laden"
       }
@@ -197,11 +300,11 @@
   },
   "entity": {
     "sensor": {
-      "forecast_power": {
-        "name": "Leistung"
+      "site_forecast_power": {
+        "name": "Prognoseleistung"
       },
-      "safe_forecast_power": {
-        "name": "Vorsichtige Prognoseleistung"
+      "forecast_power": {
+        "name": "Prognoseleistung"
       },
       "energy_today_remaining": {
         "name": "Heute verbleibend"
@@ -241,7 +344,7 @@
     },
     "get_forecast": {
       "name": "Prognose abrufen",
-      "description": "Beide Prognosen mit UTC-Zeitstempeln und Leistung in Watt zurückgeben.",
+      "description": "Prognose mit UTC-Zeitstempeln und Leistung in Watt zurückgeben.",
       "fields": {
         "entity_id": {
           "name": "Sensor einer Anlage",

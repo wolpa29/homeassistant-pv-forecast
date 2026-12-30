@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Fixed UTC and local calendar cases for the HA projection and forecast cache."""
 
 from dataclasses import replace
@@ -25,7 +28,7 @@ START = datetime(2026, 6, 1, 10, tzinfo=UTC)
 
 def fixed(powers, start=START, elapsed=timedelta()):
     points = tuple(
-        PvForecastPoint(start + i * STEP, float(power), power * 0.8)
+        PvForecastPoint(start + i * STEP, float(power))
         for i, power in enumerate(powers)
     )
     first = points[0]
@@ -34,9 +37,7 @@ def fixed(powers, start=START, elapsed=timedelta()):
         start + elapsed,
         start,
         first.pv_power_w,
-        first.safe_pv_power_w,
         energy,
-        energy * 0.8,
         points,
     )
     validate_curve(curve)
@@ -52,7 +53,6 @@ def test_running_quarter_does_not_inflate_energy():
     )
     assert views[7].power == 0
     assert views[15].power == 4000
-    assert views[21].safe_remaining == 0.48
     assert views[-1].end == START + 2 * STEP
     assert window(curve, START + 2 * STEP, VIENNA, 2) is None
 
@@ -70,7 +70,16 @@ def test_half_open_window_and_cache_expiry():
     copy = decode(raw, "model")
     assert copy.forecast_points == curve.forecast_points
     assert copy.total_energy_kwh == pytest.approx(47.9)
-    assert copy.safe_total_energy_kwh == pytest.approx(38.32)
+    assert all(len(row) == 2 for row in raw["points"])
+
+
+def test_legacy_cache_retains_only_the_original_power():
+    curve = fixed([1200, 800])
+    raw = encode(curve, "model")
+    legacy = raw | {"points": [[stamp, w, w * 0.75] for stamp, w in raw["points"]]}
+    restored = decode(legacy, "model")
+    assert restored == curve
+    assert encode(restored, "model") == raw
 
 
 def test_partial_day_is_unknown_instead_of_zero():
@@ -134,13 +143,13 @@ def test_dst_calendar_day_and_second_autumn_hour(day, hours):
         {"generated": "2026-06-01T10:15:00Z"},
         {"failed": "false"},
         {"points": []},
-        {"points": [["2026-06-01T10:00:00Z", 1000]]},
-        {"points": [["2026-06-01T10:00:00Z", 1000, 1001]]},
-        {"points": [["2026-06-01T10:00:00Z", 1000, -1]]},
-        {"points": [["2026-06-01T10:00:00Z", float("inf"), 1]]},
-        {"points": [["2026-06-01T10:00:00Z", float("nan"), 1]]},
-        {"points": [["2026-06-01T10:00:00Z", True, 0]]},
-        {"points": [["2026-06-01T09:59:00Z", 1000, 900]]},
+        {"points": [["2026-06-01T10:00:00Z"]]},
+        {"points": [["2026-06-01T10:00:00Z", 1000, 1001, 1002]]},
+        {"points": [["2026-06-01T10:00:00Z", -1]]},
+        {"points": [["2026-06-01T10:00:00Z", float("inf")]]},
+        {"points": [["2026-06-01T10:00:00Z", float("nan")]]},
+        {"points": [["2026-06-01T10:00:00Z", True]]},
+        {"points": [["2026-06-01T09:59:00Z", 1000]]},
     ],
 )
 def test_bad_cache_is_rejected(damage):

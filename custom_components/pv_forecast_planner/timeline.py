@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Half-open UTC intervals. Only local calendar boundaries use the site zone."""
 
 from __future__ import annotations
@@ -17,9 +20,7 @@ MAX_POINTS = 7 * 96 + 8  # Extra intervals for clocks going back.
 @dataclass(frozen=True, slots=True)
 class Window:
     power: float
-    safe_power: float
     remaining: float
-    safe_remaining: float
     today: float | None
     tomorrow: float | None
     next_24h: float | None
@@ -61,21 +62,14 @@ def validate_curve(curve: PvForecastResult) -> None:
     ):
         raise ValueError("Invalid start time")
     for point in points:
-        if (
-            utc_time(point.timestamp) != expected
-            or not _valid_power(point.pv_power_w)
-            or not _valid_power(point.safe_pv_power_w)
-            or point.safe_pv_power_w > point.pv_power_w
-        ):
+        if utc_time(point.timestamp) != expected or not _valid_power(point.pv_power_w):
             raise ValueError("Invalid or incomplete time series")
         expected += STEP
-    if not _valid_power(curve.total_energy_kwh) or not _valid_power(
-        curve.safe_total_energy_kwh
-    ):
+    if not _valid_power(curve.total_energy_kwh):
         raise ValueError("Invalid forecast energy")
 
 
-def _from_points(
+def from_points(
     generated: datetime, points: tuple[PvForecastPoint, ...]
 ) -> PvForecastResult:
     """Rebuild the summary using only the unused part of the first interval."""
@@ -85,10 +79,7 @@ def _from_points(
         generated,
         first.timestamp,
         first.pv_power_w,
-        first.safe_pv_power_w,
         first.pv_energy_kwh * fraction + sum(p.pv_energy_kwh for p in points[1:]),
-        first.safe_pv_energy_kwh * fraction
-        + sum(p.safe_pv_energy_kwh for p in points[1:]),
         points,
     )
     validate_curve(result)
@@ -116,13 +107,12 @@ def combine(curves: Sequence[PvForecastResult]) -> PvForecastResult:
         PvForecastPoint(
             start + index * STEP,
             sum(p.pv_power_w for p in slot),
-            sum(p.safe_pv_power_w for p in slot),
         )
         for index, slot in enumerate(zip(*aligned, strict=False))
     )
     if not points:
         raise ValueError("No common PV intervals")
-    return _from_points(generated, points)
+    return from_points(generated, points)
 
 
 def window(
@@ -149,7 +139,7 @@ def window(
     after = midnight(day + timedelta(days=2))
     requested = midnight(generated.astimezone(zone).date() + timedelta(days=days))
 
-    def energy(start: datetime, stop: datetime, *, safe: bool = False) -> float:
+    def energy(start: datetime, stop: datetime) -> float:
         """Integrate only the covered seconds of the first and last interval."""
         slot = (start - first) // STEP
         timestamp = first + slot * STEP
@@ -158,8 +148,7 @@ def window(
             p = points[slot]
             following = timestamp + STEP
             overlap = min(stop, following) - max(start, timestamp)
-            watts = p.safe_pv_power_w if safe else p.pv_power_w
-            total += watts * (overlap.total_seconds() / 3600000)
+            total += p.pv_power_w * (overlap.total_seconds() / 3600000)
             timestamp = following
             slot += 1
         return round(total, 4)
@@ -174,9 +163,7 @@ def window(
         )
     return Window(
         power=point.pv_power_w,
-        safe_power=point.safe_pv_power_w,
         remaining=energy(now, end),
-        safe_remaining=energy(now, end, safe=True),
         today=energy(now, tomorrow) if tomorrow <= end else None,
         tomorrow=energy(tomorrow, after) if after <= end else None,
         next_24h=energy(now, rolling_end) if rolling_end <= end else None,
@@ -194,8 +181,7 @@ def encode(curve: PvForecastResult, key: str, *, failed: bool = False) -> dict:
         "failed": failed,
         "generated": curve.generated_at.isoformat(),
         "points": [
-            [p.timestamp.isoformat(), p.pv_power_w, p.safe_pv_power_w]
-            for p in curve.forecast_points
+            [p.timestamp.isoformat(), p.pv_power_w] for p in curve.forecast_points
         ],
     }
 
@@ -213,15 +199,16 @@ def decode(payload: dict | None, key: str) -> PvForecastResult | None:
         raise ValueError("Invalid forecast cache")
     try:
         generated = utc_time(datetime.fromisoformat(payload["generated"]))
+        # Earlier releases persisted an additional value per quarter hour.
+        # Read its first two columns, then write only those columns next time.
+        if any(not isinstance(row, list) or len(row) not in (2, 3) for row in raw):
+            raise ValueError("Invalid forecast point")
         points = tuple(
-            PvForecastPoint(utc_time(datetime.fromisoformat(t)), w, s)
-            for t, w, s in raw
+            PvForecastPoint(utc_time(datetime.fromisoformat(row[0])), row[1])
+            for row in raw
         )
-        if any(
-            not _valid_power(p.pv_power_w) or not _valid_power(p.safe_pv_power_w)
-            for p in points
-        ):
+        if any(not _valid_power(p.pv_power_w) for p in points):
             raise ValueError("Invalid cached power")
-        return _from_points(generated, points)
+        return from_points(generated, points)
     except (TypeError, KeyError, OverflowError) as err:
         raise ValueError("Invalid forecast cache") from err

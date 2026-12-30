@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """PV forecast orchestration."""
 
 from __future__ import annotations
@@ -36,17 +39,11 @@ class PvForecastPoint:
 
     timestamp: datetime
     pv_power_w: float
-    safe_pv_power_w: float
 
     @property
     def pv_energy_kwh(self) -> float:
         """Return energy for this 15-minute point."""
         return self.pv_power_w * INTERVAL_MINUTES / 60 / 1000
-
-    @property
-    def safe_pv_energy_kwh(self) -> float:
-        """Return safe energy for this 15-minute point."""
-        return self.safe_pv_power_w * INTERVAL_MINUTES / 60 / 1000
 
 
 @dataclass(frozen=True)
@@ -56,9 +53,7 @@ class PvForecastResult:
     generated_at: datetime
     current_slot: datetime
     current_power_w: float
-    safe_current_power_w: float
     total_energy_kwh: float
-    safe_total_energy_kwh: float
     forecast_points: tuple[PvForecastPoint, ...]
 
 
@@ -73,7 +68,6 @@ class PvForecastConfig:
     panel_azimuth_deg: float
     panel_tilt_deg: float
     forecast_days: int
-    safe_forecast_factor: float | None
     secondary_forecast_model: str
 
 
@@ -99,14 +93,6 @@ def create_pv_forecast(
     end_date = day + timedelta(days=config.forecast_days)
     end = datetime.combine(end_date, time.min, zone).astimezone(UTC)
     model = get_model(str(config.model_dir))
-    factor = (
-        model.safe_prediction_factor
-        if config.safe_forecast_factor is None
-        else config.safe_forecast_factor
-    )
-    if not 0 <= factor <= 1:
-        raise ValueError("Forecast factor must be between 0 and 1")
-
     schema_v2 = model.feature_schema_version == 2
     panel = panel_parameters(config.panel_azimuth_deg, config.panel_tilt_deg)
     params = {
@@ -182,9 +168,7 @@ def create_pv_forecast(
     outputs = model.predict([matrix[i] for i in daylight]) if daylight else []
     powers = dict(zip(daylight, outputs, strict=True))
     points = tuple(
-        PvForecastPoint(
-            row["_timestamp"], powers.get(i, 0.0), powers.get(i, 0.0) * factor
-        )
+        PvForecastPoint(row["_timestamp"], powers.get(i, 0.0))
         for i, row in enumerate(rows)
         if row["_timestamp"] >= current_slot
     )
@@ -194,11 +178,8 @@ def create_pv_forecast(
         generated_at=now,
         current_slot=current.timestamp,
         current_power_w=current.pv_power_w,
-        safe_current_power_w=current.safe_pv_power_w,
         total_energy_kwh=sum(p.pv_energy_kwh for p in points)
         - current.pv_power_w * elapsed_hours / 1000,
-        safe_total_energy_kwh=sum(p.safe_pv_energy_kwh for p in points)
-        - current.safe_pv_power_w * elapsed_hours / 1000,
         forecast_points=points,
     )
 
@@ -212,7 +193,8 @@ def floor_to_interval(value: datetime, interval_minutes: int) -> datetime:
 _MODEL_LOCK = Lock()
 
 
-@lru_cache(maxsize=1)
+# Keep a roof and a carport with distinct imports warm. Bound resident memory.
+@lru_cache(maxsize=2)
 def _load_model(model_dir: str, backend: str, fingerprint: str) -> PvForecastModel:
     """Load one validated model and invalidate on changes to either file."""
     model = PvForecastModel(model_dir, backend=backend)

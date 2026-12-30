@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Site forecast arithmetic and per-refresh weather reuse, entirely offline."""
 
 from dataclasses import replace
@@ -27,39 +30,34 @@ START = datetime(2026, 6, 1, 10, tzinfo=UTC)
 VIENNA = ZoneInfo("Europe/Vienna")
 
 
-def curve(start, powers, factor=0.9, elapsed=timedelta()):
+def curve(start, powers, elapsed=timedelta()):
     points = tuple(
-        PvForecastPoint(start + STEP * i, watts, watts * factor)
-        for i, watts in enumerate(powers)
+        PvForecastPoint(start + STEP * i, watts) for i, watts in enumerate(powers)
     )
     energy = (sum(powers) - powers[0] * (elapsed / STEP)) / 4000
     return PvForecastResult(
         start + elapsed,
         start,
         powers[0],
-        powers[0] * factor,
         energy,
-        energy * factor,
         points,
     )
 
 
 def test_different_start_and_end_and_partial_first_slot():
     # Yesterday's saved forecast overlaps a fresh one for two slots.
-    roof = curve(START - 96 * STEP, [50] * 96 + [1000, 4000], factor=0.8)
+    roof = curve(START - 96 * STEP, [50] * 96 + [1000, 4000])
     carport = curve(START, [2000, 1000, 750], elapsed=timedelta(minutes=7, seconds=30))
     total = combine([roof, carport])
     assert total == combine([carport, roof])
     assert total.generated_at == carport.generated_at
     assert total.current_slot == START
     assert total.current_power_w == 3000
-    assert total.safe_current_power_w == 2600
     assert total.forecast_points == (
-        PvForecastPoint(START, 3000, 2600),
-        PvForecastPoint(START + STEP, 5000, 4100),
+        PvForecastPoint(START, 3000),
+        PvForecastPoint(START + STEP, 5000),
     )
     assert total.total_energy_kwh == pytest.approx(1.625)
-    assert total.safe_total_energy_kwh == pytest.approx(1.35)
     assert decode(encode(total, "config"), "config") == total
     view = window(total, total.generated_at, VIENNA, 2)
     assert view.partial and view.today is None and view.end == START + 2 * STEP
@@ -94,7 +92,7 @@ def test_repeated_autumn_hour_uses_utc_in_both_arrays():
     )
     total = combine([roof, carport])
     assert total.generated_at == total.current_slot == second
-    assert total.forecast_points == (PvForecastPoint(second, 520, 468),)
+    assert total.forecast_points == (PvForecastPoint(second, 520),)
 
 
 def test_refuse_empty_disjoint_and_broken_arrays():
@@ -118,7 +116,6 @@ SITE = PvForecastConfig(
     panel_azimuth_deg=180,
     panel_tilt_deg=35,
     forecast_days=1,
-    safe_forecast_factor=0.9,
     secondary_forecast_model="icon_eu",
 )
 
@@ -153,7 +150,7 @@ def test_shared_weather_scope_and_panel_geometry(schema):
             return create_pv_forecast(site, now=START, weather_cache=cache)
 
         assert run(SITE).current_power_w == 500
-        assert run(replace(SITE, safe_forecast_factor=0.5)).safe_current_power_w == 250
+        assert run(replace(SITE, model_dir="another")).current_power_w == 500
         assert fetch.call_count == 2
         assert run(east).current_power_w == (500 if schema == 1 else 410)
         assert fetch.call_count == (2 if schema == 1 else 4)

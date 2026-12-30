@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """
 SunnyPortal CSV Scraper - Manual Mode
 Exportiert tägliche Energiebilanz-Daten fuer den Bereich aus config/settings.py.

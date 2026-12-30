@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Read the total or one array and refresh the entire site in one request."""
 
 import probatio as vol
@@ -51,8 +54,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
             "interval_minutes": 15,
             "valid_until": current.end.isoformat(),
             "expires_at": target.expires_at.isoformat(),
-            "forecast": [row.copy() for row in target.series[0]],
-            "safe_forecast": [row.copy() for row in target.series[1]],
+            "forecast": [row.copy() for row in target.series],
         }
 
     hass.services.async_register(

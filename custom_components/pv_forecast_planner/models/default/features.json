@@ -367,7 +367,6 @@
     "icon_cloud_cover_high",
     "icon_sunshine_duration"
   ],
-  "safe_prediction_factor": 0.9,
   "model_objective": "reg:squarederror",
   "observed_peak_w": 8960.0
 }

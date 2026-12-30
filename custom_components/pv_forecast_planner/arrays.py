@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """One independently validated source curve for each physical PV array."""
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ class Projection:
     failed: bool = False
     model_error: bool = False
     expires_at: datetime | None = None
-    series: tuple[list, list] = field(default_factory=lambda: ([], []))
+    series: list[list] = field(default_factory=list)
 
     @property
     def status(self) -> str:
@@ -42,15 +45,13 @@ class Projection:
 
     def set_curve(self, curve: PvForecastResult | None) -> None:
         self.data = curve
-        if not curve:
-            self.series = ([], [])
-            return
-        self.series = tuple(
+        self.series = (
             [
-                [p.timestamp.isoformat(), round(getattr(p, key), 1)]
+                [p.timestamp.isoformat(), round(p.pv_power_w, 1)]
                 for p in curve.forecast_points
             ]
-            for key in ("pv_power_w", "safe_pv_power_w")
+            if curve
+            else []
         )
 
     def project(self, now: datetime, zone: tzinfo) -> None:
@@ -71,7 +72,7 @@ def site_arrays(entry: ConfigEntry, cfg: dict) -> dict[str, Projection]:
             label,
             forecast_config(values),
             float(values[c.CONF_PEAK])
-            if values[c.CONF_MODEL_DIR] == c.SAMPLE_MODEL
+            if values[c.CONF_MODEL_DIR] in (c.SAMPLE_MODEL, c.ADAPTIVE_MODEL)
             else 0,
         )
 
@@ -80,9 +81,19 @@ def site_arrays(entry: ConfigEntry, cfg: dict) -> dict[str, Projection]:
             "primary", cfg.get(c.CONF_ARRAY_NAME, c.DEFAULT_ARRAY_NAME), cfg
         )
     }
+    site = {
+        field: cfg[field]
+        for field in (
+            c.CONF_LATITUDE,
+            c.CONF_LONGITUDE,
+            c.CONF_TIMEZONE,
+            c.CONF_FORECAST_DAYS,
+            c.CONF_SECONDARY_FORECAST_MODEL,
+        )
+    }
     for sub in entry.subentries.values():
         if sub.subentry_type == c.SUBENTRY_ARRAY:
             arrays[sub.subentry_id] = array(
-                sub.subentry_id, sub.title, {**cfg, **sub.data}
+                sub.subentry_id, sub.title, {**sub.data, **site}
             )
     return arrays

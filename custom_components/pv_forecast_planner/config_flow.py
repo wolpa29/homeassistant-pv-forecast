@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """PV site, model setup and forecast options."""
 
 from __future__ import annotations
@@ -9,19 +12,42 @@ from typing import Any
 import probatio as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
-from homeassistant.const import CONF_NAME
+from homeassistant.const import (
+    ATTR_UNIT_OF_MEASUREMENT,
+    CONF_API_VERSION,
+    CONF_NAME,
+    UnitOfPower,
+)
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector as sel
 from homeassistant.util import dt as dt_util
 
 from . import const as c
 from .const import DOMAIN
+from .influx import supported_entry
 from .pv.forecast import validate_model
-from .settings import model_path, settings
+from .settings import model_path, production_statistics_missing, settings
+
+_SOURCES = {c.ADAPTIVE_MODEL: "adaptive", c.SAMPLE_MODEL: "example"}
+_RECORDER = "@recorder"
+_POWER_UNITS = (UnitOfPower.WATT, UnitOfPower.KILO_WATT)
+_SECOND_PLANE = "second_plane"
+_PLANE_FIELDS = (c.CONF_SECOND_PEAK, c.CONF_SECOND_AZIMUTH, c.CONF_SECOND_TILT)
+_ARRAY_OPTIONS = {
+    c.CONF_PRODUCTION: "",
+    c.CONF_INVERTER: 0,
+    c.CONF_SECOND_PEAK: 0,
+    c.CONF_SECOND_AZIMUTH: None,
+    c.CONF_SECOND_TILT: None,
+}
 
 
 class _Number(sel.NumberSelector):
     def __call__(self, data):
+        if isinstance(data, bool):
+            raise vol.Invalid("Expected a number")
         n = super().__call__(data)
         step = self.config["step"]
         if not math.isfinite(n) or (step >= 1 and n % step):
@@ -44,22 +70,19 @@ def _choice(key, options):
 
 def _array_fields(defaults: dict) -> dict:
     """Each array owns its name, orientation, model and capacity."""
+    # Only existing arrays supply angles. Zero is valid for north or a flat panel.
+    azimuth = defaults.get(c.CONF_PANEL_AZIMUTH_DEG, vol.UNDEFINED)
+    tilt = defaults.get(c.CONF_PANEL_TILT_DEG, vol.UNDEFINED)
     return {
         vol.Required(
             c.CONF_ARRAY_NAME, default=defaults[c.CONF_ARRAY_NAME]
         ): sel.TextSelector(),
-        vol.Required(
-            c.CONF_PANEL_AZIMUTH_DEG, default=defaults[c.CONF_PANEL_AZIMUTH_DEG]
-        ): _num(0, 360, 0.1, "°"),
-        vol.Required(
-            c.CONF_PANEL_TILT_DEG, default=defaults[c.CONF_PANEL_TILT_DEG]
-        ): _num(0, 90, 0.1, "°"),
+        vol.Required(c.CONF_PANEL_AZIMUTH_DEG, default=azimuth): _num(0, 360, 0.1, "°"),
+        vol.Required(c.CONF_PANEL_TILT_DEG, default=tilt): _num(0, 90, 0.1, "°"),
         vol.Required(
             "model_source",
-            default="example"
-            if defaults[c.CONF_MODEL_DIR] == c.SAMPLE_MODEL
-            else "local",
-        ): _choice("model_source", ["example", "local"]),
+            default=_SOURCES.get(defaults[c.CONF_MODEL_DIR], "local"),
+        ): _choice("model_source", ["adaptive", "example", "local"]),
     }
 
 
@@ -101,72 +124,159 @@ def _name_errors(name, entry, *, primary=False, editing=None):
     return {}
 
 
-def _forecast_schema(defaults: dict) -> vol.Schema:
-    return vol.Schema(
-        {
-            vol.Required(
-                c.CONF_FORECAST_DAYS, default=defaults[c.CONF_FORECAST_DAYS]
-            ): _num(1, 7, slider=True),
-            vol.Required(
-                c.CONF_SAFE_FORECAST_FACTOR,
-                default=defaults[c.CONF_SAFE_FORECAST_FACTOR],
-            ): _num(0, 1, 0.01, slider=True),
-            vol.Required(c.CONF_REFRESH, default=defaults[c.CONF_REFRESH]): _num(
-                0, 24, 1, "h"
-            ),
-            vol.Required(
-                c.CONF_SECONDARY_FORECAST_MODEL,
-                default=defaults[c.CONF_SECONDARY_FORECAST_MODEL],
-            ): sel.SelectSelector(
-                {
-                    "options": [
-                        "icon_eu",
-                        "icon_global",
-                        "ecmwf_ifs025",
-                        "gfs_global",
-                        "best_match",
-                    ],
-                    "custom_value": True,
-                    "mode": "dropdown",
-                }
-            ),
-        }
-    )
+def _influx_sources(hass, current: str) -> dict[str, str]:
+    """Offer the existing HA connection without displaying its URL or credentials."""
+    sources = {
+        entry.entry_id: f"InfluxDB {entry.data.get(CONF_API_VERSION, '1')}.x"
+        for entry in hass.config_entries.async_loaded_entries("influxdb")
+        if supported_entry(entry)
+    }
+    if current:
+        # A temporary outage must not remove the user's choice on an unrelated edit.
+        sources.setdefault(current, "InfluxDB (offline)")
+    return sources
 
 
-def _forecast_errors(data):
+def _forecast_schema(defaults: dict, sources: dict[str, str]) -> vol.Schema:
+    fields = {
+        vol.Required(
+            c.CONF_FORECAST_DAYS, default=defaults[c.CONF_FORECAST_DAYS]
+        ): _num(1, 7, slider=True),
+        vol.Required(c.CONF_REFRESH, default=defaults[c.CONF_REFRESH]): _num(
+            0, 24, 1, "h"
+        ),
+        vol.Required(
+            c.CONF_SECONDARY_FORECAST_MODEL,
+            default=defaults[c.CONF_SECONDARY_FORECAST_MODEL],
+        ): sel.SelectSelector(
+            {
+                "options": [
+                    "icon_eu",
+                    "icon_global",
+                    "ecmwf_ifs025",
+                    "gfs_global",
+                    "best_match",
+                ],
+                "custom_value": True,
+                "mode": "dropdown",
+            }
+        ),
+    }
+    if sources:
+        # HA displays the empty string as a blank field, even with a label.
+        options = [{"value": _RECORDER, "label": "Home Assistant Recorder"}]
+        options.extend({"value": key, "label": name} for key, name in sources.items())
+        default = vol.UNDEFINED if defaults.get(c.CONF_INFLUX_ENTRY) else _RECORDER
+        fields[vol.Optional(c.CONF_INFLUX_ENTRY, default=default)] = sel.SelectSelector(
+            {"options": options, "mode": "dropdown"}
+        )
+    return vol.Schema(fields)
+
+
+def _forecast_errors(data, sources):
     if not re.fullmatch(r"[a-z0-9_]{2,60}", data[c.CONF_SECONDARY_FORECAST_MODEL]):
         return {c.CONF_SECONDARY_FORECAST_MODEL: "invalid_model_name"}
+    if (source := data.get(c.CONF_INFLUX_ENTRY)) and source not in sources:
+        return {"base": "influx_unavailable"}
     return {}
 
 
 class _ModelFlow:
-    """Validate both model files before saving any array."""
+    """Validate the model and optional production meter before saving an array."""
 
     _draft: dict[str, Any]
+    _pending_model: dict[str, Any] | None = None
+
+    def _production_error(self, data: dict) -> str | None:
+        """Check the actual state or registry as selectors only filter the UI."""
+        registry = er.async_get(self.hass)
+        meter = er.async_resolve_entity_id(registry, data[c.CONF_PRODUCTION])
+        if not meter or not meter.startswith("sensor."):
+            return "invalid_production"
+        record = registry.async_get(meter)
+        if record and (record.disabled or record.platform == DOMAIN):
+            return "invalid_production"
+        state = self.hass.states.get(meter)
+        unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) if state else None
+        if unit is None and record:
+            unit = record.unit_of_measurement
+        if unit not in _POWER_UNITS:
+            return "invalid_production"
+        if meter in self._used_meters():
+            return "duplicate_production"
+        data[c.CONF_PRODUCTION] = meter
+        return None
 
     async def async_step_model(self, user_input=None):
-        sample = self._draft["model_source"] == "example"
+        return await self._model(user_input, check_statistics=True)
+
+    async def async_step_statistics(self, user_input=None):
+        """A missing statistic is a warning. A live reading can still be useful."""
+        return self.async_show_menu(
+            step_id="statistics",
+            menu_options=["model", "keep_sensor"],
+            description_placeholders={
+                "entity_id": self._pending_model[c.CONF_PRODUCTION]
+            },
+        )
+
+    async def async_step_keep_sensor(self, user_input=None):
+        # Revalidate in case another array claimed the sensor while the menu was open.
+        return await self._model(self._pending_model, check_statistics=False)
+
+    async def _model(self, user_input, *, check_statistics):
+        source = self._draft["model_source"]
+        adaptive = source == "adaptive"
+        suggestions = user_input if user_input is not None else self._pending_model
+        self._pending_model = None
         errors = {}
         if user_input is not None:
-            path = c.SAMPLE_MODEL if sample else user_input[c.CONF_MODEL_DIR].strip()
-            if not sample and (
-                path == c.SAMPLE_MODEL or not model_path(path).is_absolute()
+            plane = user_input.get(_SECOND_PLANE, {})
+            if adaptive:
+                path = c.ADAPTIVE_MODEL
+                if plane:
+                    if not all(key in plane for key in _PLANE_FIELDS):
+                        errors["base"] = "incomplete_second_plane"
+                    elif plane[c.CONF_SECOND_PEAK] >= user_input[c.CONF_PEAK]:
+                        errors["base"] = "invalid_second_peak"
+            elif source == "example":
+                path = c.SAMPLE_MODEL
+            else:
+                path = user_input[c.CONF_MODEL_DIR].strip()
+            if source == "local" and (
+                path in _SOURCES or not model_path(path).is_absolute()
             ):
                 errors[c.CONF_MODEL_DIR] = "absolute_path"
-            else:
+            elif not adaptive:
                 try:
                     await self.hass.async_add_executor_job(
                         validate_model, model_path(path)
                     )
                 except (OSError, ValueError, TypeError, KeyError, IndexError):
                     errors["base"] = "invalid_model"
+            # Another array may have claimed this meter during model validation.
+            if user_input.get(c.CONF_PRODUCTION) and (
+                error := self._production_error(user_input)
+            ):
+                errors[c.CONF_PRODUCTION] = error
             if not errors:
+                if (
+                    check_statistics
+                    and (meter := user_input.get(c.CONF_PRODUCTION))
+                    and production_statistics_missing(self.hass, meter)
+                ):
+                    self._pending_model = user_input
+                    return await self.async_step_statistics()
                 self._draft.pop("model_source")
+                for key in _ARRAY_OPTIONS:
+                    self._draft.pop(key, None)
+                self._draft.update(user_input)
+                # The UI groups the second surface. Stored values remain per-array.
+                self._draft.update(self._draft.pop(_SECOND_PLANE, {}))
                 self._draft[c.CONF_MODEL_DIR] = path
                 self._draft[c.CONF_PEAK] = user_input.get(c.CONF_PEAK, 0)
                 return await self._finish_model()
-        if sample:
+        if source != "local":
             peak = self._draft.get(c.CONF_PEAK)
             field = (
                 vol.Required(c.CONF_PEAK, default=peak)
@@ -174,15 +284,43 @@ class _ModelFlow:
                 else vol.Required(c.CONF_PEAK)
             )
             fields = {field: _num(1, 1000000, 1, "W")}
+            if adaptive:
+                fields[
+                    vol.Required(
+                        c.CONF_INVERTER, default=self._draft.get(c.CONF_INVERTER, 0)
+                    )
+                ] = _num(0, 1000000, 1, "W")
         else:
             path = self._draft[c.CONF_MODEL_DIR]
-            if path == c.SAMPLE_MODEL:
+            if path in _SOURCES:
                 path = self.hass.config.path(DOMAIN, "models", "default")
             fields = {vol.Required(c.CONF_MODEL_DIR, default=path): sel.TextSelector()}
+        fields[vol.Optional(c.CONF_PRODUCTION)] = sel.EntitySelector(
+            {"filter": {"domain": "sensor", "unit_of_measurement": list(_POWER_UNITS)}}
+        )
+        # A suggested value can be removed. A schema default would silently
+        # put the old sensor back when the field is cleared.
+        if suggestions is None:
+            suggestions = {}
+            if meter := self._draft.get(c.CONF_PRODUCTION):
+                suggestions[c.CONF_PRODUCTION] = meter
+            if adaptive and self._draft.get(c.CONF_SECOND_PEAK):
+                suggestions[_SECOND_PLANE] = {k: self._draft[k] for k in _PLANE_FIELDS}
+        if adaptive:
+            fields[vol.Optional(_SECOND_PLANE)] = section(
+                vol.Schema(
+                    {
+                        vol.Optional(c.CONF_SECOND_PEAK): _num(1, 999999, 1, "W"),
+                        vol.Optional(c.CONF_SECOND_AZIMUTH): _num(0, 360, 0.1, "°"),
+                        vol.Optional(c.CONF_SECOND_TILT): _num(0, 90, 0.1, "°"),
+                    }
+                ),
+                {"collapsed": not suggestions.get(_SECOND_PLANE)},
+            )
         return self.async_show_form(
             step_id="model",
             data_schema=self.add_suggested_values_to_schema(
-                vol.Schema(fields), user_input
+                vol.Schema(fields), suggestions
             ),
             errors=errors,
         )
@@ -192,6 +330,14 @@ class _SiteFlow(_ModelFlow):
     """Site settings include the first array, also for existing installations."""
 
     _initial = False
+
+    def _used_meters(self):
+        if self._initial:
+            return set()
+        return {
+            sub.data.get(c.CONF_PRODUCTION)
+            for sub in self.config_entry.get_subentries_of_type(c.SUBENTRY_ARRAY)
+        }
 
     async def _site(self, step_id, user_input, defaults):
         errors = {}
@@ -224,6 +370,7 @@ class _SiteFlow(_ModelFlow):
                 self._draft = {
                     c.CONF_MODEL_DIR: defaults[c.CONF_MODEL_DIR],
                     c.CONF_PEAK: defaults[c.CONF_PEAK],
+                    **{k: defaults[k] for k in _ARRAY_OPTIONS if k in defaults},
                     **data,
                 }
                 return await self.async_step_model()
@@ -243,14 +390,65 @@ class _SiteFlow(_ModelFlow):
             self._draft[c.CONF_ARRAY_NAME], self.config_entry, primary=True
         ):
             return await self.async_step_site(self._site_input)
+        # Options override entry data. An explicit empty value prevents a
+        # cleared original sensor from reappearing after reload.
+        current = settings(self.config_entry)
+        for key, reset in _ARRAY_OPTIONS.items():
+            if key in current:
+                self._draft.setdefault(key, reset)
         # Save only the fields edited here and preserve concurrent schedule edits.
         return self.async_create_entry(
             title="", data={**self.config_entry.options, **self._draft}
         )
 
+    async def async_step_forecast(self, user_input=None) -> ConfigFlowResult:
+        """Share weather and the optional five-minute source across all arrays."""
+        defaults = (
+            {
+                c.CONF_REFRESH: 3,
+                c.CONF_FORECAST_DAYS: c.DEFAULT_FORECAST_DAYS,
+                c.CONF_SECONDARY_FORECAST_MODEL: c.DEFAULT_SECONDARY_FORECAST_MODEL,
+            }
+            if self._initial
+            else settings(self.config_entry)
+        )
+        current = defaults.get(c.CONF_INFLUX_ENTRY, "")
+        sources = _influx_sources(self.hass, current)
+        if user_input and user_input.get(c.CONF_INFLUX_ENTRY) == _RECORDER:
+            user_input = {**user_input, c.CONF_INFLUX_ENTRY: ""}
+        errors = _forecast_errors(user_input, sources) if user_input else {}
+        if user_input and not errors:
+            if self._initial:
+                self._abort_if_unique_id_configured()
+                return self.async_create_entry(
+                    title=self._draft[CONF_NAME].strip(),
+                    data={**self._draft, **user_input},
+                )
+            if current:
+                # The frontend omits an optional field when cleared. Override
+                # the original entry data too, even if it selected InfluxDB.
+                user_input.setdefault(c.CONF_INFLUX_ENTRY, "")
+            return self.async_create_entry(
+                title="", data={**self.config_entry.options, **user_input}
+            )
+        # Suggest the saved source but let clearing the optional field select Recorder.
+        suggestions = dict(user_input or {})
+        if current and user_input is None:
+            suggestions[c.CONF_INFLUX_ENTRY] = current
+        if errors.get("base") == "influx_unavailable":
+            suggestions.pop(c.CONF_INFLUX_ENTRY, None)
+        return self.async_show_form(
+            step_id="forecast",
+            data_schema=self.add_suggested_values_to_schema(
+                _forecast_schema(defaults, sources), suggestions
+            ),
+            errors=errors,
+        )
+
 
 class PvForecastConfigFlow(_SiteFlow, config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 2
+    MINOR_VERSION = 2
     _initial = True
 
     @classmethod
@@ -269,38 +467,13 @@ class PvForecastConfigFlow(_SiteFlow, config_entries.ConfigFlow, domain=DOMAIN):
         defaults = {
             CONF_NAME: c.DEFAULT_NAME,
             c.CONF_ARRAY_NAME: c.DEFAULT_ARRAY_NAME,
-            c.CONF_MODEL_DIR: c.SAMPLE_MODEL,
-            c.CONF_PEAK: 8960,
+            c.CONF_MODEL_DIR: c.ADAPTIVE_MODEL,
+            c.CONF_PEAK: 0,
             "latitude": self.hass.config.latitude,
             "longitude": self.hass.config.longitude,
             c.CONF_TIMEZONE: self.hass.config.time_zone,
-            c.CONF_PANEL_AZIMUTH_DEG: c.DEFAULT_PANEL_AZIMUTH_DEG,
-            c.CONF_PANEL_TILT_DEG: c.DEFAULT_PANEL_TILT_DEG,
         }
         return await self._site("user", user_input, defaults)
-
-    async def async_step_forecast(self, user_input=None) -> ConfigFlowResult:
-        errors = _forecast_errors(user_input) if user_input else {}
-        if user_input and not errors:
-            self._abort_if_unique_id_configured()
-            return self.async_create_entry(
-                title=self._draft[CONF_NAME].strip(), data={**self._draft, **user_input}
-            )
-        return self.async_show_form(
-            step_id="forecast",
-            data_schema=self.add_suggested_values_to_schema(
-                _forecast_schema(
-                    {
-                        c.CONF_REFRESH: 3,
-                        c.CONF_FORECAST_DAYS: c.DEFAULT_FORECAST_DAYS,
-                        c.CONF_SAFE_FORECAST_FACTOR: c.DEFAULT_SAFE_FORECAST_FACTOR,
-                        c.CONF_SECONDARY_FORECAST_MODEL: c.DEFAULT_SECONDARY_FORECAST_MODEL,
-                    }
-                ),
-                user_input,
-            ),
-            errors=errors,
-        )
 
 
 class ForecastOptions(_SiteFlow, config_entries.OptionsFlow):
@@ -314,33 +487,28 @@ class ForecastOptions(_SiteFlow, config_entries.OptionsFlow):
         }
         return await self._site("site", user_input, defaults)
 
-    async def async_step_forecast(self, user_input=None):
-        errors = _forecast_errors(user_input) if user_input else {}
-        if user_input and not errors:
-            return self.async_create_entry(
-                title="", data={**self.config_entry.options, **user_input}
-            )
-        return self.async_show_form(
-            step_id="forecast",
-            data_schema=self.add_suggested_values_to_schema(
-                _forecast_schema(settings(self.config_entry)), user_input
-            ),
-            errors=errors,
-        )
-
 
 class ArrayFlow(_ModelFlow, config_entries.ConfigSubentryFlow):
     """Additional PV arrays inherit the site's weather and refresh settings."""
 
+    def _used_meters(self):
+        entry = self._get_entry()
+        return {settings(entry).get(c.CONF_PRODUCTION)} | {
+            sub.data.get(c.CONF_PRODUCTION)
+            for sub in entry.get_subentries_of_type(c.SUBENTRY_ARRAY)
+            if sub.subentry_id != self.context.get("subentry_id")
+        }
+
     async def async_step_user(self, user_input=None):
+        primary = settings(self._get_entry())[c.CONF_MODEL_DIR]
         return await self._array(
             "user",
             user_input,
             {
                 c.CONF_ARRAY_NAME: "",
-                c.CONF_MODEL_DIR: c.SAMPLE_MODEL,
-                c.CONF_PANEL_AZIMUTH_DEG: c.DEFAULT_PANEL_AZIMUTH_DEG,
-                c.CONF_PANEL_TILT_DEG: c.DEFAULT_PANEL_TILT_DEG,
+                c.CONF_MODEL_DIR: c.SAMPLE_MODEL
+                if primary == c.SAMPLE_MODEL
+                else c.ADAPTIVE_MODEL,
             },
         )
 

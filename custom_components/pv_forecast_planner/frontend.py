@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Serve only the bundled, read-only Lovelace card when HA has a frontend."""
 
 from pathlib import Path

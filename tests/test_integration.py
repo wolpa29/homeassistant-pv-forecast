@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Offline Home Assistant Core integration test. No network or physical devices."""
 
 import asyncio
@@ -51,14 +54,11 @@ async def _exercise(path):
         now = datetime.now(UTC)
         t = now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0)
         points = tuple(
-            PvForecastPoint(t + timedelta(minutes=15 * i), 4000.0, 3600.0)
-            for i in range(192)
+            PvForecastPoint(t + timedelta(minutes=15 * i), 4000.0) for i in range(192)
         )
 
         def curve(*args, **kwargs):
-            return PvForecastResult(
-                datetime.now(UTC), t, 4000, 3600, 192, 172.8, points
-            )
+            return PvForecastResult(datetime.now(UTC), t, 4000, 192, points)
 
         async def service(name, **kwargs):
             return await hass.services.async_call(
@@ -81,9 +81,14 @@ async def _exercise(path):
             assert "number" in as_form(user)["panel_tilt_deg"]["selector"]
             assert "location" in as_form(user)["location"]["selector"]
             fid = user["flow_id"]
-            bad = await flows.async_configure(fid, {"timezone": "Nowhere/Nowhere"})
+            angles = {"panel_azimuth_deg": 120, "panel_tilt_deg": 23}
+            bad = await flows.async_configure(
+                fid, {"timezone": "Nowhere/Nowhere", **angles}
+            )
             assert bad["errors"].get("timezone") == "invalid_timezone"
-            model = await flows.async_configure(fid, {"model_source": "local"})
+            model = await flows.async_configure(
+                fid, {"model_source": "local", **angles}
+            )
             assert model["step_id"] == "model"
             bad = await flows.async_configure(fid, {"model_dir": str(path / "missing")})
             assert bad["errors"].get("base") == "invalid_model"
@@ -91,7 +96,7 @@ async def _exercise(path):
             fid = (await flows.async_init(DOMAIN, context={"source": "user"}))[
                 "flow_id"
             ]
-            await flows.async_configure(fid, {"model_source": "example"})
+            await flows.async_configure(fid, {"model_source": "example", **angles})
             valid = await flows.async_configure(fid, {"system_peak_w": 8960})
             assert valid["step_id"] == "forecast", valid
             result = await flows.async_configure(fid, {"refresh_hours": 0})
@@ -172,12 +177,11 @@ async def _exercise(path):
             options = hass.config_entries.options
             flow = await options.async_init(entry.entry_id)
             fid = flow["flow_id"]
-            await options.async_configure(fid, {"next_step_id": "forecast"})
-            await options.async_configure(
-                fid, {"safe_forecast_factor": 0.65, "refresh_hours": 0}
-            )
+            form = await options.async_configure(fid, {"next_step_id": "forecast"})
+            assert "safe_forecast_factor" not in as_form(form)
+            await options.async_configure(fid, {"forecast_days": 3, "refresh_hours": 0})
             await hass.async_block_till_done()
-            assert entry.runtime_data.cfg["safe_forecast_factor"] == 0.65
+            assert entry.runtime_data.cfg["forecast_days"] == 3
             if entry.runtime_data._request:
                 await entry.runtime_data._request
             assert mock.call_count == 4
@@ -193,7 +197,7 @@ async def _exercise(path):
 
 
 async def migration(hass, original):
-    """Only retire the old plan entity and keep names and custom PV identifiers."""
+    """Retire removed entities while keeping names and the original PV identifier."""
     data = dict(original.data)
     data["model_dir"] = str(
         Path(__file__).resolve().parents[1]
@@ -238,7 +242,9 @@ async def migration(hass, original):
     assert entry.version == 2 and entry.runtime_data.cfg["refresh_hours"] == 0
     assert not registry.async_get(sensors["load_plan"])
     assert hass.states.get(sensors["forecast_power"]).state == "4000.0"
-    assert hass.states.get(sensors["safe_forecast_power"]).state == "3600.0"
+    assert not registry.async_get(sensors["safe_forecast_power"])
+    assert "safe_forecast_factor" not in entry.options
+    assert entry.minor_version == 2
     assert legacy_file.read_text() == "arbitrary: untouched"
     assert not hass.services.has_service(DOMAIN, "run_due_load_events")
     assert await hass.config_entries.async_unload(entry.entry_id)

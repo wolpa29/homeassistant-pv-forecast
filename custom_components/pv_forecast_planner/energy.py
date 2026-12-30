@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Surface PV production estimates to the native Home Assistant Energy dashboard."""
 
 from homeassistant.components.energy.types import SolarForecastType
@@ -28,9 +31,22 @@ async def async_get_solar_forecast(
         or not window(target.data, now, target.zone, target.config.forecast_days)
     ):
         return None
-    return {
-        "wh_hours": {
-            p.timestamp.isoformat(): round(p.pv_power_w / 4, 3)
-            for p in target.data.forecast_points
-        }
-    }
+    # A refresh starts a new curve at the current quarter hour. Include only
+    # actually issued earlier quarters from today. Never sum a partial site.
+    day = now.astimezone(target.zone).date()
+    first = target.data.forecast_points[0].timestamp
+    series = list(target.trace.points.values())
+    earlier = {}
+    if series:
+        for stamp in sorted(series[0]):
+            if stamp >= first or stamp.astimezone(target.zone).date() != day:
+                continue
+            if all(stamp in points for points in series):
+                earlier[stamp.isoformat()] = round(
+                    sum(points[stamp] for points in series) / 4, 3
+                )
+    earlier.update(
+        (p.timestamp.isoformat(), round(p.pv_power_w / 4, 3))
+        for p in target.data.forecast_points
+    )
+    return {"wh_hours": earlier}

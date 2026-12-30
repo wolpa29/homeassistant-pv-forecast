@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """Coordinate weather requests and local time projections."""
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_utc_time_change
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
@@ -18,6 +22,8 @@ from homeassistant.util import dt as dt_util
 
 from . import const as c
 from .arrays import Projection, site_arrays
+from .learning import Learning
+from .overlay import Trace
 from .pv.forecast import (
     PvForecastConfig,
     PvForecastResult,
@@ -54,14 +60,11 @@ def _calculate(
                 replace(
                     p,
                     pv_power_w=p.pv_power_w * scale,
-                    safe_pv_power_w=p.safe_pv_power_w * scale,
                 )
                 for p in result.forecast_points
             ),
             current_power_w=result.current_power_w * scale,
-            safe_current_power_w=result.safe_current_power_w * scale,
             total_energy_kwh=result.total_energy_kwh * scale,
-            safe_total_energy_kwh=result.safe_total_energy_kwh * scale,
         )
     if key != _fingerprint(config, peak):
         raise ValueError("Model changed while calculating")
@@ -114,7 +117,18 @@ class PvForecastCoordinator(DataUpdateCoordinator[PvForecastResult]):
         self.entry = entry
         self.cfg = settings(entry)
         self.arrays = site_arrays(entry, self.cfg)
-        self.sources = {key: (a.config, a.peak) for key, a in self.arrays.items()}
+        self.learning = Learning(
+            hass, entry, self.arrays, self.cfg, registry=er.async_get(hass)
+        )
+        self.production = self.learning.production
+        self.histories = self.learning.histories
+        self.trace = Trace(hass, entry, self.production, self.learning.meter_ids)
+        self.sources = {
+            key: (a.config, a.peak)
+            for key, a in self.arrays.items()
+            if key not in self.learning.plants
+        }
+        self._learning_lock = asyncio.Lock()
         self.config = self.arrays["primary"].config
         self.site = (
             self.arrays["primary"]
@@ -144,8 +158,13 @@ class PvForecastCoordinator(DataUpdateCoordinator[PvForecastResult]):
     def series(self):
         return self.site.series
 
-    async def _check_models(self):
+    async def _source_keys(self):
         keys = await self.hass.async_add_executor_job(_models, self.sources)
+        keys.update({k: self.learning.keys[k] for k in self.learning.plants})
+        return keys
+
+    async def _check_models(self):
+        keys = await self._source_keys()
         for key, source in self.arrays.items():
             source.model_error = not keys[key] or source.fingerprint != keys[key]
 
@@ -177,7 +196,9 @@ class PvForecastCoordinator(DataUpdateCoordinator[PvForecastResult]):
 
     async def async_prepare(self):
         self.zone = await dt_util.async_get_time_zone(self.config.timezone) or UTC
-        keys = await self.hass.async_add_executor_job(_models, self.sources)
+        await self.learning.async_load(self.zone)
+        await self.trace.async_load(dt_util.utcnow())
+        keys = await self._source_keys()
         try:
             payload = await self.store.async_load() or {}
         except (OSError, ValueError, HomeAssistantError):
@@ -189,6 +210,7 @@ class PvForecastCoordinator(DataUpdateCoordinator[PvForecastResult]):
         if not isinstance(saved, dict):
             saved = {}
         now = dt_util.utcnow()
+        upgraded = False
         for key, source in self.arrays.items():
             source.fingerprint = keys[key]
             if not keys[key]:
@@ -196,16 +218,33 @@ class PvForecastCoordinator(DataUpdateCoordinator[PvForecastResult]):
                 continue
             try:
                 raw = saved.get(key)
-                if curve := decode(raw, keys[key]):
+                curve = decode(raw, keys[key])
+                if (
+                    curve is None
+                    and key in self.learning.plants
+                    and (legacy := self.learning.legacy_curves.get(key))
+                ):
+                    curve = decode(raw, legacy)
+                    if curve is not None:
+                        upgraded = True
+                if curve:
                     if curve.generated_at > now:
                         raise ValueError("Future cache")
                     source.set_curve(curve)
+                    if key in self.learning.plants:
+                        self.learning.restore(key, curve, raw.get("learning"))
                     source.cached = True
                     source.failed = raw.get("failed", False)
             except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
                 _LOGGER.warning("Ignoring invalid PV array cache")
+        if upgraded:
+            await self._save()
         self.last_update_success = not any(a.failed for a in self.arrays.values())
         self._project(now, rebuild=True)
+        if self.view and self.last_update_success:
+            # Only original issued curves survive a restart, never live corrections.
+            self.learning.record_site([a.data for a in self.arrays.values()])
+            await self.learning.async_save()
 
     def async_start(self):
         self.entry.async_on_unload(
@@ -238,6 +277,18 @@ class PvForecastCoordinator(DataUpdateCoordinator[PvForecastResult]):
             and (not self._retry_after or now >= self._retry_after)
         ):
             await self.async_request_refresh()
+        elif (
+            self.learning.keys
+            and (initial or now.minute % 15 == 0)
+            and not self._learning_lock.locked()
+        ):
+            async with self._learning_lock:
+                await self.learning.async_prepare_day(now, forecast=False)
+                if await self.learning.async_nowcast(self.arrays, now):
+                    self._project(now, rebuild=True)
+                self.async_update_listeners()
+        if not self._stopping and not self._learning_lock.locked():
+            await self.trace.async_capture(self.arrays, now)
 
     async def async_request_refresh(self):
         if self._stopping:
@@ -260,19 +311,32 @@ class PvForecastCoordinator(DataUpdateCoordinator[PvForecastResult]):
 
     async def _save(self):
         curves = {
-            key: encode(source.data, source.fingerprint, failed=source.failed)
+            key: encode(
+                self.learning.raw.get(key, source.data),
+                source.fingerprint,
+                failed=source.failed,
+            )
             for key, source in self.arrays.items()
             if source.data and source.fingerprint
         }
+        for key in curves.keys() & self.learning.plants.keys():
+            curves[key]["learning"] = self.learning.metadata(key)
         try:
             await self.store.async_save({"arrays": curves})
         except (OSError, HomeAssistantError):
             _LOGGER.warning("Failed to persist PV curves")
 
     async def _async_update_data(self):
+        async with self._learning_lock:
+            return await self._update_curves()
+
+    async def _update_curves(self):
+        await self.learning.async_prepare_day(dt_util.utcnow(), forecast=True)
+        issued = dt_util.utcnow()
         results = await self.hass.async_add_executor_job(
-            _calculate_site, self.sources, dt_util.utcnow()
+            _calculate_site, self.sources, issued
         )
+        results.update(await self.learning.async_forecasts(issued))
         now = dt_util.utcnow()
         for key, result in results.items():
             source = self.arrays[key]
@@ -282,10 +346,16 @@ class PvForecastCoordinator(DataUpdateCoordinator[PvForecastResult]):
                 source.fingerprint, curve = result
                 source.set_curve(curve)
                 source.failed = source.model_error = source.cached = False
+                self.learning.record(key, curve)
             else:
                 source.failed = True
+        if all(not a.failed for a in self.arrays.values()):
+            self.learning.record_site([a.data for a in self.arrays.values()])
+        await self.learning.async_nowcast(self.arrays, now)
         self._project(now, rebuild=True)
+        await self.trace.async_capture(self.arrays, now, refresh=True)
         await self._save()
+        await self.learning.async_save()
         if not self.view or self.site.failed:
             raise UpdateFailed("PV forecast failed for one or more arrays")
         self._retry_after = None

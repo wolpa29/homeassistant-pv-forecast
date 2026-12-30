@@ -1,15 +1,13 @@
-# PV Forecast
+# <img src="../brand/icon.png" width="38" alt=""> PV Forecast
 
 Home Assistant ab 2026.12 · [English](../README.md) · [Sensoren und Beispiele](reference.md)
 
-Zu meiner PV-Anlage auf dem Dach ist ein Carport dazugekommen. Ich wollte auf einen Blick sehen, wie viel Strom jede Anlage voraussichtlich liefert und was insgesamt zusammenkommt.
+Seit ich auch am Carport Module habe, will ich wissen, wie viel Strom Dach und Carport einzeln und zusammen liefern werden. Dafür habe ich PV Forecast gebaut. Auf Wunsch lernt die Prognose aus deinen Messwerten.
 
 <p align="center">
-  <img src="../assets/card-de.png" width="430" alt="Solarprognose mit den Ansichten Gesamt, Dach und Carport sowie einer vorsichtigen Schätzung">
-  <br><sub>Beispieltag · Wechsle zwischen Gesamt, Dach und Carport. Ziehe über die Kurve, um eine Viertelstunde anzusehen.</sub>
+  <img src="../assets/card-de.png" width="430" alt="PV Forecast mit den Ansichten Gesamt, Dach und Carport">
+  <br><sub>Wechsle die Anlage oder ziehe über die Kurve, um eine Viertelstunde anzusehen.</sub>
 </p>
-
-**Du nutzt schon PV Forecast Planner?** Aktualisiere den vorhandenen Eintrag. Deine bisherigen Sensoren zeigen anschließend die Summe. Bei 0.2.x entfällt der Lastplan. [Prüfe vor dem Update ausstehende Abschaltungen.](reference.md#upgrading-from-02x)
 
 ## 1. Installieren
 
@@ -17,31 +15,65 @@ Zu meiner PV-Anlage auf dem Dach ist ein Carport dazugekommen. Ich wollte auf ei
 
 Wähle **Installieren** und verbinde bei Bedarf GitHub. Du kannst auch unter **Einstellungen → Marketplace** [diesen GitHub-Link](https://github.com/wolpa29/homeassistant-pv-forecast) hinzufügen. Wähle als Typ **Integration**.
 
+**Du nutzt HACS?** Öffne **HACS → ⋮ → Benutzerdefinierte Repositories**. Füge `https://github.com/wolpa29/homeassistant-pv-forecast` als **Integration** hinzu. Suche nach **PV Forecast** und wähle **Herunterladen**. Nutze pro System einen Installationsweg.
+
 Starte Home Assistant neu. Falls sich die Einrichtung nicht öffnet, gehe zu **Einstellungen → Geräte & Dienste → Integration hinzufügen → PV Forecast**.
 
-## 2. Die erste Anlage einrichten
+**Schon installiert?** Behalte deinen Eintrag. Falls du die zweite, vorsichtige Prognose verwendet hast, stelle diese Automationen vor dem Update auf die normale Prognoseleistung um. Lies vor dem Update die [Hinweise für bestehende Anlagen](reference.md#updating), besonders wenn du noch den früheren Planer nutzt.
 
-Prüfe Standort und Zeitzone. Nenne die erste Anlage **Dach** und wähle **Beispielmodell anpassen**. Trage nur die Spitzenleistung des Dachs ein. Für 6 kWp sind das **6000** Watt.
+## 2. Anlagen einrichten
 
-Zum Einstieg reichen **2 Tage** und ein Wetterabruf alle **3 Stunden**. Bei einem Faktor von **0,90** zeigt die gestrichelte Linie für 4 kW erwartete Leistung vorsichtige 3,6 kW an. Der tatsächliche Wert kann niedriger sein.
+Prüfe Standort und Zeitzone. Gib der ersten Anlage einen Namen und trage Ausrichtung, Neigung zur Waagerechten und gesamte Modulleistung in Watt ein.
 
-## 3. Carport oder weitere Dachfläche hinzufügen
-
-Gehe zu **Einstellungen → Geräte & Dienste → PV Forecast → PV-Anlage hinzufügen**. Jede Anlage bekommt ihr eigenes Modell, ihre Ausrichtung und Leistung. So könnte das aussehen.
-
-| Anlage | Spitzenleistung | Ausrichtung | Neigung |
+| Beispiel | Modulleistung | Ausrichtung | Neigung |
 | --- | ---: | --- | ---: |
 | Dach | 6.000 W | 180° Süd | 35° |
 | Carport | 3.000 W | 90° Ost | 10° |
 
-Zähle jedes Modul nur einmal. Falls dein altes Modell beide Anlagen zusammen abbildet, verwende für die Einzelprognosen getrennte Modelle oder passe das Beispielmodell je Anlage an. Die erste Anlage kannst du unter **Konfigurieren → Standort und Modell** umbenennen.
+Ich würde mit **Aus meiner PV-Erzeugung lernen** starten. Dafür reichen am ersten Tag Sonnenstand, Wetter und Modulwinkel. Alternativ kannst du **Beispielmodell anpassen** oder [dein eigenes XGBoost-Modell laden](model.de.md#modell-wechseln).
 
-## 4. Karte hinzufügen
+- **Getrennte Wechselrichter** · Ergänze den Carport unter **PV Forecast → PV-Anlage hinzufügen**. Wähle pro Anlage einen eigenen Leistungssensor.
+- **Zwei Dachflächen am selben Wechselrichter** · Lege eine Anlage an. Bei 6 kWp Ost und 4 kWp West gibst du zuerst die Winkel der Ostseite und insgesamt **10000 W** ein. Öffne **Zweite Dachfläche am selben Wechselrichter**. Trage dort **4000 W** und die Winkel der Westseite ein. Wähle den gemeinsamen Sensor einmal aus.
 
-Lade die Seite neu. Wähle **Dashboard bearbeiten → Karte hinzufügen → PV Forecast**. Nimm **Leistung** für die durchgezogene und **Vorsichtige Prognoseleistung** für die gestrichelte Linie. Ab zwei Anlagen erscheint die Auswahl auf der Karte.
+Unter **Konfigurieren → Prognose und Aktualisierung** wählst du **1 bis 7 Kalendertage** inklusive heute. Ich nutze **2 Tage** und lasse das Wetter alle **3 Stunden** aktualisieren.
 
-Für [Battery SoC Forecast](https://github.com/wolpa29/homeassistant-battery-forecast) wählst du einen Leistungssensor der **Gesamtprognose**. Im Energie-Dashboard bleibt der gemessene Solarertrag erhalten. Wähle PV Forecast einmal für den gesamten Standort aus.
+## 3. Home Assistant lernen lassen
 
-Die Berechnung läuft lokal. [Open-Meteo](https://open-meteo.com/) erhält für das Wetter den Standort und bei neueren Modellen die Modulwinkel.
+Wähle unter **Konfigurieren → Standort und Modell** die gemessene Wechselstromleistung des Wechselrichters in **W oder kW**. Das Modell nutzt vorhandene Stundenwerte des Recorders und lernt aus abgeschlossenen Tagen. Falls du schon [InfluxDB nutzt](model.de.md#influxdb-optional), kannst du diese Daten ergänzen.
 
-[Manuelle Installation](reference.md#manual-installation) · [Karten-YAML](reference.md#dashboards) · [Eigenes Modell](model.de.md)
+Erscheint **Aufzeichnung prüfen**, sieh nach, ob der Recorder den Sensor erfasst und seine Zustandsklasse `measurement` ist. Du kannst den Sensor trotzdem verwenden oder das Feld für eine Prognose ohne Messwerte leer lassen.
+
+## 4. Eine Karte hinzufügen
+
+Lade das Dashboard neu. Öffne **Dashboard bearbeiten → Karte hinzufügen → Kartenauswahl**. Suche nach **PV Forecast**, wähle eine Karte und speichere sie.
+
+| Karte | Wofür ich sie nutze |
+| --- | --- |
+| **PV Forecast** | Tagesertrag, Anlagenwechsel und [Vergleich mit früheren Prognosen](../assets/history-de.png) |
+| **PV Forecast · Diagramm** | Links die große Gesamtansicht, daneben je ein kompaktes Diagramm für Dach und Carport |
+| **PV Forecast · Werte** | Aktuelle Werte in einer Zeile auf dem Handy |
+
+<p align="center">
+  <img src="images/compact-de.png" width="430" alt="PV-Leistung, Prognose, Batterie und Netzbezug in einer Zeile">
+  <br><sub>Groß mit Batterie und Netzbezug · Kompakt · Nur Werte</sub>
+</p>
+
+Wähle im Diagramm unter **PV-Anlage** die Ansicht **Gesamt** oder eine einzelne Anlage. **Vergangenheit** und **Zukunft** stehen jeweils auf 24 Stunden. Bis zu 168 Stunden sind möglich. Mit 0 blendest du eine Seite aus. Die Vorschau reicht so weit, wie Daten vorliegen.
+
+- **Gelb** zeigt die gemessene PV-Leistung, **Blau** die Live-Prognose. Aktuelle Messwerte können die nächsten 90 Minuten verändern.
+- **Grün** zeigt den Ladestand in %. Wähle unter **Batterie** den Hauptsensor von [Battery SoC Forecast](https://github.com/wolpa29/homeassistant-battery-forecast) für Ladestand und Prognose. Nutzt du einen eigenen Ladestandssensor, ergänze den Prognosesensor unter **Batterieprognose**.
+- **Rosa** zeigt den Netzbezug. Wähle einen Sensor in W oder kW, der bei Einspeisung null anzeigt.
+
+Unter **Verlauf** vergleicht die Hauptkarte die erste gespeicherte Prognose mit dem Ertrag. Bei 18 kWh Prognose und 20 kWh Erzeugung sind das **−2 kWh (−10 %)**. Du siehst auch, wie gut der Ertrag vom Vortag als Schätzung gewesen wäre.
+
+In Battery SoC Forecast wählst du **Prognoseleistung** für den gesamten Standort. Im [Energie-Dashboard](reference.md#energy-dashboard) wählst du PV Forecast einmal für den ganzen Standort. Dein Zähler für den gemessenen Solarertrag bleibt erhalten.
+
+Das Training läuft in Home Assistant. [Open-Meteo](https://open-meteo.com/) erhält für Wetterabfragen die Standortkoordinaten und bei manchen importierten Modellen auch die Modulwinkel.
+
+[Manuelle Installation](reference.md#manual-installation) · [Karten-YAML](reference.md#dashboards) · [So lernt die Prognose](model.de.md) · [XGBoost trainieren](../tools/README.md)
+
+## Lizenz und Beiträge
+
+Copyright © 2026 Paul Wolfmajer. Veröffentlicht unter der [GNU General Public License, nur Version 3](../LICENSE), ohne Gewährleistung. [Frühere MIT-Versionen und Quellen](../custom_components/pv_forecast_planner/NOTICE.txt).
+
+Wenn du die Integration verbesserst, freue ich mich, wenn du deine Änderungen öffentlich teilst oder einen Pull Request schickst. So können auch andere davon profitieren. Das ist freiwillig.

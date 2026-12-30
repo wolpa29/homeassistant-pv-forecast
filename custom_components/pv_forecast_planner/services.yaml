@@ -3,7 +3,7 @@ update_forecast:
   description: Wait for weather and model calculations. A failed request stops the calling automation.
 get_forecast:
   name: Read solar forecast
-  description: Return the current and conservative power series in watts with UTC interval starts.
+  description: Return the forecast power series in watts with UTC interval starts.
   fields:
     entity_id:
       selector:

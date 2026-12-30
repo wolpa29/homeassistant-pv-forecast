@@ -15,37 +15,66 @@
           "model_source": "Forecast model"
         },
         "data_description": {
-          "panel_azimuth_deg": "0° North · 90° East · 180° South · 270° West",
-          "panel_tilt_deg": "0° horizontal · 90° vertical",
+          "panel_azimuth_deg": "Which way do the panels face? 0° north · 90° east · 180° south · 270° west",
+          "panel_tilt_deg": "Angle from horizontal. 0° flat · 90° vertical",
           "timezone": "For example Europe/Vienna",
-          "array_name": "For example, Roof. You can add other arrays such as a carport later."
+          "array_name": "For example, Roof. You can add other arrays such as a carport later.",
+          "model_source": "With the learning model you can add a second roof face in the next step. Enter the angles of the first face here."
         }
       },
       "model": {
         "title": "Configure model",
         "data": {
-          "system_peak_w": "Peak output of this array",
-          "model_dir": "Directory containing model.json and features.json"
+          "system_peak_w": "Total panel capacity",
+          "model_dir": "Directory containing model.json and features.json",
+          "inverter_limit_w": "Inverter output limit",
+          "production_entity": "PV power sensor"
         },
         "data_description": {
-          "system_peak_w": "Enter only this array’s power in watts. The example scales a forecast from a different 8,960 W array.",
-          "model_dir": "Use an absolute path on the Home Assistant system. Both files are checked locally."
+          "system_peak_w": "Add up the rated capacity of all panels in this array. For 6 kWp enter 6000.",
+          "model_dir": "Use an absolute path on the Home Assistant system. Both files are checked locally.",
+          "inverter_limit_w": "For a 5 kW inverter enter 5000. Use 0 to limit output to panel capacity.",
+          "production_entity": "Choose this array’s measured output in W or kW. With no sensor, the learning model uses sunlight and weather. Other models use the sensor only to compare forecasts with readings."
         },
-        "description": "Use a model for the first array only. A model for the whole site would count additional arrays twice."
+        "description": "Calculations run in Home Assistant. Open-Meteo receives the site coordinates for current and past forecasts. Some imported models also send the panel angles.",
+        "sections": {
+          "second_plane": {
+            "name": "Second roof face on the same inverter",
+            "description": "Use this for two orientations sharing a single power sensor. The remaining capacity goes to the first face. Clear all three fields to remove the second face.",
+            "data": {
+              "second_peak_w": "Capacity of the second face",
+              "second_azimuth_deg": "Bearing of the second face",
+              "second_tilt_deg": "Tilt of the second face"
+            },
+            "data_description": {
+              "second_peak_w": "For 6 kWp east and 4 kWp west, enter 10000 above and 4000 here.",
+              "second_azimuth_deg": "0° north · 90° east · 180° south · 270° west",
+              "second_tilt_deg": "0° flat · 90° vertical"
+            }
+          }
+        }
       },
       "forecast": {
         "title": "Forecast and refresh",
         "data": {
           "forecast_days": "Calendar days including today",
-          "safe_forecast_factor": "Conservative forecast factor",
           "refresh_hours": "Weather refresh interval",
-          "secondary_forecast_model": "Secondary weather model"
+          "secondary_forecast_model": "Secondary weather model",
+          "influx_entry_id": "Source for 5-minute readings"
         },
         "data_description": {
-          "forecast_days": "Missing weather data may shorten the forecast.",
-          "safe_forecast_factor": "0.90 uses 90% of expected power.",
+          "forecast_days": "Two days covers today and tomorrow. Choose up to seven days. The forecast stops when weather data runs out.",
           "refresh_hours": "Set 0 for custom automations. On startup, missing forecasts are fetched once.",
-          "secondary_forecast_model": "Match the training data. The example uses ICON-EU."
+          "secondary_forecast_model": "Choose a model covering your region. For a trained model, match its training data. The example uses ICON-EU.",
+          "influx_entry_id": "Home Assistant Recorder is the default for all arrays. Choose InfluxDB if it stores your PV readings and the connection has read access. Recorder fills in when data is unavailable."
+        }
+      },
+      "statistics": {
+        "title": "Check sensor recording",
+        "description": "New readings for `{entity_id}` may be missing from the history. Check that Recorder includes this sensor and that its state class is `measurement`. Forecasts still work without these statistics.",
+        "menu_options": {
+          "model": "Change sensor",
+          "keep_sensor": "Use this sensor anyway"
         }
       }
     },
@@ -56,7 +85,12 @@
       "absolute_path": "Enter an absolute path.",
       "invalid_geometry": "Check the location and angles.",
       "invalid_timezone": "Unknown time zone.",
-      "duplicate_name": "This array name is already in use. Choose another name."
+      "duplicate_name": "This array name is already in use. Choose another name.",
+      "invalid_production": "Select an enabled sensor measuring actual PV production in W or kW.",
+      "duplicate_production": "Another array already uses this sensor. Choose a separate sensor or leave the field empty.",
+      "influx_unavailable": "InfluxDB is no longer available. Use Recorder or try again later.",
+      "incomplete_second_plane": "Enter capacity, bearing and tilt for the second roof face, or clear all three fields.",
+      "invalid_second_peak": "The capacity of the second roof face must be lower than the total panel capacity."
     },
     "abort": {
       "already_configured": "Already configured."
@@ -82,38 +116,67 @@
           "model_source": "Forecast model"
         },
         "data_description": {
-          "panel_azimuth_deg": "0° North · 90° East · 180° South · 270° West",
-          "panel_tilt_deg": "0° horizontal · 90° vertical",
+          "panel_azimuth_deg": "Which way do the panels face? 0° north · 90° east · 180° south · 270° west",
+          "panel_tilt_deg": "Angle from horizontal. 0° flat · 90° vertical",
           "timezone": "For example Europe/Vienna",
-          "array_name": "For example, Roof. You can add other arrays such as a carport later."
+          "array_name": "For example, Roof. You can add other arrays such as a carport later.",
+          "model_source": "With the learning model you can add a second roof face in the next step. Enter the angles of the first face here."
         }
       },
       "forecast": {
         "title": "Forecast and refresh",
         "data": {
           "forecast_days": "Calendar days including today",
-          "safe_forecast_factor": "Conservative forecast factor",
           "refresh_hours": "Weather refresh interval",
-          "secondary_forecast_model": "Secondary weather model"
+          "secondary_forecast_model": "Secondary weather model",
+          "influx_entry_id": "Source for 5-minute readings"
         },
         "data_description": {
-          "forecast_days": "Missing weather data may shorten the forecast.",
-          "safe_forecast_factor": "0.90 uses 90% of expected power.",
+          "forecast_days": "Two days covers today and tomorrow. Choose up to seven days. The forecast stops when weather data runs out.",
           "refresh_hours": "Set 0 for custom automations. On startup, missing forecasts are fetched once.",
-          "secondary_forecast_model": "Match the training data. The example uses ICON-EU."
+          "secondary_forecast_model": "Choose a model covering your region. For a trained model, match its training data. The example uses ICON-EU.",
+          "influx_entry_id": "Home Assistant Recorder is the default for all arrays. Choose InfluxDB if it stores your PV readings and the connection has read access. Recorder fills in when data is unavailable."
         }
       },
       "model": {
         "title": "Configure model",
         "data": {
-          "system_peak_w": "Peak output of this array",
-          "model_dir": "Directory containing model.json and features.json"
+          "system_peak_w": "Total panel capacity",
+          "model_dir": "Directory containing model.json and features.json",
+          "inverter_limit_w": "Inverter output limit",
+          "production_entity": "PV power sensor"
         },
         "data_description": {
-          "system_peak_w": "Enter only this array’s power in watts. The example scales a forecast from a different 8,960 W array.",
-          "model_dir": "Use an absolute path on the Home Assistant system. Both files are checked locally."
+          "system_peak_w": "Add up the rated capacity of all panels in this array. For 6 kWp enter 6000.",
+          "model_dir": "Use an absolute path on the Home Assistant system. Both files are checked locally.",
+          "inverter_limit_w": "For a 5 kW inverter enter 5000. Use 0 to limit output to panel capacity.",
+          "production_entity": "Choose this array’s measured output in W or kW. With no sensor, the learning model uses sunlight and weather. Other models use the sensor only to compare forecasts with readings."
         },
-        "description": "Use a model for the first array only. A model for the whole site would count additional arrays twice."
+        "description": "Calculations run in Home Assistant. Open-Meteo receives the site coordinates for current and past forecasts. Some imported models also send the panel angles.",
+        "sections": {
+          "second_plane": {
+            "name": "Second roof face on the same inverter",
+            "description": "Use this for two orientations sharing a single power sensor. The remaining capacity goes to the first face. Clear all three fields to remove the second face.",
+            "data": {
+              "second_peak_w": "Capacity of the second face",
+              "second_azimuth_deg": "Bearing of the second face",
+              "second_tilt_deg": "Tilt of the second face"
+            },
+            "data_description": {
+              "second_peak_w": "For 6 kWp east and 4 kWp west, enter 10000 above and 4000 here.",
+              "second_azimuth_deg": "0° north · 90° east · 180° south · 270° west",
+              "second_tilt_deg": "0° flat · 90° vertical"
+            }
+          }
+        }
+      },
+      "statistics": {
+        "title": "Check sensor recording",
+        "description": "New readings for `{entity_id}` may be missing from the history. Check that Recorder includes this sensor and that its state class is `measurement`. Forecasts still work without these statistics.",
+        "menu_options": {
+          "model": "Change sensor",
+          "keep_sensor": "Use this sensor anyway"
+        }
       }
     },
     "error": {
@@ -123,7 +186,12 @@
       "absolute_path": "Enter an absolute path.",
       "invalid_geometry": "Check the location and angles.",
       "invalid_timezone": "Unknown time zone.",
-      "duplicate_name": "This array name is already in use. Choose another name."
+      "duplicate_name": "This array name is already in use. Choose another name.",
+      "invalid_production": "Select an enabled sensor measuring actual PV production in W or kW.",
+      "duplicate_production": "Another array already uses this sensor. Choose a separate sensor or leave the field empty.",
+      "influx_unavailable": "InfluxDB is no longer available. Use Recorder or try again later.",
+      "incomplete_second_plane": "Enter capacity, bearing and tilt for the second roof face, or clear all three fields.",
+      "invalid_second_peak": "The capacity of the second roof face must be lower than the total panel capacity."
     }
   },
   "config_subentries": {
@@ -144,8 +212,9 @@
             "model_source": "Forecast model"
           },
           "data_description": {
-            "panel_azimuth_deg": "0° North · 90° East · 180° South · 270° West",
-            "panel_tilt_deg": "0° horizontal · 90° vertical"
+            "panel_azimuth_deg": "Which way do the panels face? 0° north · 90° east · 180° south · 270° west",
+            "panel_tilt_deg": "Angle from horizontal. 0° flat · 90° vertical",
+            "model_source": "With the learning model you can add a second roof face in the next step. Enter the angles of the first face here."
           }
         },
         "reconfigure": {
@@ -158,21 +227,50 @@
             "model_source": "Forecast model"
           },
           "data_description": {
-            "panel_azimuth_deg": "0° North · 90° East · 180° South · 270° West",
-            "panel_tilt_deg": "0° horizontal · 90° vertical"
+            "panel_azimuth_deg": "Which way do the panels face? 0° north · 90° east · 180° south · 270° west",
+            "panel_tilt_deg": "Angle from horizontal. 0° flat · 90° vertical",
+            "model_source": "With the learning model you can add a second roof face in the next step. Enter the angles of the first face here."
           }
         },
         "model": {
           "title": "Configure model",
           "data": {
-            "system_peak_w": "Peak output of this array",
-            "model_dir": "Directory containing model.json and features.json"
+            "system_peak_w": "Total panel capacity",
+            "model_dir": "Directory containing model.json and features.json",
+            "inverter_limit_w": "Inverter output limit",
+            "production_entity": "PV power sensor"
           },
           "data_description": {
-            "system_peak_w": "Enter only this array’s power in watts. The example scales a forecast from a different 8,960 W array.",
-            "model_dir": "Use an absolute path on the Home Assistant system. Both files are checked locally."
+            "system_peak_w": "Add up the rated capacity of all panels in this array. For 6 kWp enter 6000.",
+            "model_dir": "Use an absolute path on the Home Assistant system. Both files are checked locally.",
+            "inverter_limit_w": "For a 5 kW inverter enter 5000. Use 0 to limit output to panel capacity.",
+            "production_entity": "Choose this array’s measured output in W or kW. With no sensor, the learning model uses sunlight and weather. Other models use the sensor only to compare forecasts with readings."
           },
-          "description": "Use a model for this array alone. Its forecast is added to the site total."
+          "description": "Calculations run in Home Assistant. Open-Meteo receives the site coordinates for current and past forecasts. Some imported models also send the panel angles.",
+          "sections": {
+            "second_plane": {
+              "name": "Second roof face on the same inverter",
+              "description": "Use this for two orientations sharing a single power sensor. The remaining capacity goes to the first face. Clear all three fields to remove the second face.",
+              "data": {
+                "second_peak_w": "Capacity of the second face",
+                "second_azimuth_deg": "Bearing of the second face",
+                "second_tilt_deg": "Tilt of the second face"
+              },
+              "data_description": {
+                "second_peak_w": "For 6 kWp east and 4 kWp west, enter 10000 above and 4000 here.",
+                "second_azimuth_deg": "0° north · 90° east · 180° south · 270° west",
+                "second_tilt_deg": "0° flat · 90° vertical"
+              }
+            }
+          }
+        },
+        "statistics": {
+          "title": "Check sensor recording",
+          "description": "New readings for `{entity_id}` may be missing from the history. Check that Recorder includes this sensor and that its state class is `measurement`. Forecasts still work without these statistics.",
+          "menu_options": {
+            "model": "Change sensor",
+            "keep_sensor": "Use this sensor anyway"
+          }
         }
       },
       "error": {
@@ -180,7 +278,11 @@
         "invalid_model": "Cannot load this model. Check the directory, files and model format.",
         "absolute_path": "Enter an absolute path.",
         "invalid_geometry": "Check the location and angles.",
-        "duplicate_name": "This array name is already in use. Choose another name."
+        "duplicate_name": "This array name is already in use. Choose another name.",
+        "invalid_production": "Select an enabled sensor measuring actual PV production in W or kW.",
+        "duplicate_production": "Another array already uses this sensor. Choose a separate sensor or leave the field empty.",
+        "incomplete_second_plane": "Enter capacity, bearing and tilt for the second roof face, or clear all three fields.",
+        "invalid_second_peak": "The capacity of the second roof face must be lower than the total panel capacity."
       },
       "abort": {
         "array_removed": "This array has already been removed."
@@ -190,6 +292,7 @@
   "selector": {
     "model_source": {
       "options": {
+        "adaptive": "Learn from my PV system (recommended)",
         "example": "Scale the example model",
         "local": "Load my own model"
       }
@@ -197,11 +300,11 @@
   },
   "entity": {
     "sensor": {
-      "forecast_power": {
+      "site_forecast_power": {
         "name": "Power"
       },
-      "safe_forecast_power": {
-        "name": "Conservative power"
+      "forecast_power": {
+        "name": "Forecast power"
       },
       "energy_today_remaining": {
         "name": "Remaining today"
@@ -241,7 +344,7 @@
     },
     "get_forecast": {
       "name": "Read forecast",
-      "description": "Return both forecasts in watts with UTC timestamps.",
+      "description": "Return forecast power in watts with UTC timestamps.",
       "fields": {
         "entity_id": {
           "name": "Array sensor",

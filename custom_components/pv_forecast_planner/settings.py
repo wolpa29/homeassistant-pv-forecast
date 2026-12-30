@@ -1,3 +1,6 @@
+# Copyright © 2026 Paul Wolfmajer
+# SPDX-License-Identifier: GPL-3.0-only
+
 """One validated configuration for the setup flow, cache and runtime."""
 
 from __future__ import annotations
@@ -7,10 +10,35 @@ import json
 from pathlib import Path
 from typing import Any
 
+from homeassistant.components.sensor import ATTR_STATE_CLASS, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.recorder import get_instance
 
 from . import const as c
 from .pv.forecast import PvForecastConfig
+
+
+def production_statistics_missing(hass: HomeAssistant, entity_id: str) -> bool:
+    """Flag known recording problems without querying the database on every render."""
+    if not entity_id:
+        return False
+    try:
+        recorder = get_instance(hass)
+    except KeyError:
+        return True
+    if not recorder.recording or (
+        recorder.entity_filter and not recorder.entity_filter(entity_id)
+    ):
+        return True
+    state = hass.states.get(entity_id)
+    state_class = state.attributes.get(ATTR_STATE_CLASS) if state else None
+    if state_class is None:
+        entry = er.async_get(hass).async_get(entity_id)
+        if entry and entry.capabilities:
+            state_class = entry.capabilities.get(ATTR_STATE_CLASS)
+    return state_class != SensorStateClass.MEASUREMENT
 
 
 def model_path(value: str) -> Path:
@@ -22,7 +50,6 @@ def model_path(value: str) -> Path:
 def settings(entry: ConfigEntry) -> dict[str, Any]:
     # Old entries have a manually triggered weather automation.
     return {
-        c.CONF_SAFE_FORECAST_FACTOR: c.DEFAULT_SAFE_FORECAST_FACTOR,
         c.CONF_REFRESH: 0,
         c.CONF_PEAK: 0,
         **entry.data,
@@ -39,7 +66,6 @@ def forecast_config(values: dict) -> PvForecastConfig:
         panel_azimuth_deg=float(values[c.CONF_PANEL_AZIMUTH_DEG]),
         panel_tilt_deg=float(values[c.CONF_PANEL_TILT_DEG]),
         forecast_days=int(values[c.CONF_FORECAST_DAYS]),
-        safe_forecast_factor=float(values[c.CONF_SAFE_FORECAST_FACTOR]),
         secondary_forecast_model=values[c.CONF_SECONDARY_FORECAST_MODEL],
     )
 
