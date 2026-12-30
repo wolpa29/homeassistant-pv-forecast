@@ -11,13 +11,17 @@ When I put panels on the carport, I wanted to see how much the roof and the carp
 
 ## 1. Install
 
+<!-- ha-marketplace:exclude-start -->
+[![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=wolpa29&repository=homeassistant-pv-forecast&category=integration)
 [![Open in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=wolpa29&repository=homeassistant-pv-forecast&category=integration)
+<!-- ha-marketplace:exclude-end -->
 
-Select **Install** and connect GitHub if prompted. You can also add [this repository](https://github.com/wolpa29/homeassistant-pv-forecast) via **Settings → Marketplace → Add from link → Integration**.
+Choose one method and use it for updates too.
 
-**Using HACS?** Open **HACS → ⋮ → Custom repositories**. Add `https://github.com/wolpa29/homeassistant-pv-forecast` as an **Integration**, then search for **PV Forecast** and select **Download**. Use one installation method per system.
+- **HACS** · Search for **PV Forecast** and select **Download**.
+- **Marketplace** · Open **PV Forecast** and select **Install**. Connect GitHub if prompted.
 
-Restart Home Assistant. If setup doesn't open, go to **Settings → Devices & services → Add integration → PV Forecast**.
+**Restart Home Assistant.** For a new installation, go to **Settings → Devices & services → Add integration → PV Forecast** if setup doesn't open automatically.
 
 **Updating?** Keep your existing entry. If you used InfluxDB before 0.9.2, [reconnect it once](docs/model.md#optional-influxdb). Recorder keeps working. Coming from the old planner or using the second forecast? [Check the upgrade notes first](docs/reference.md#updating).
 

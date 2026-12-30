@@ -11,13 +11,17 @@ Seit ich auch am Carport Module habe, will ich wissen, wie viel Strom Dach und C
 
 ## 1. Installieren
 
+<!-- ha-marketplace:exclude-start -->
+[![In HACS öffnen](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=wolpa29&repository=homeassistant-pv-forecast&category=integration)
 [![Im Home Assistant Marketplace öffnen](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=wolpa29&repository=homeassistant-pv-forecast&category=integration)
+<!-- ha-marketplace:exclude-end -->
 
-Wähle **Installieren** und verbinde bei Bedarf GitHub. Du kannst auch unter **Einstellungen → Marketplace** [diesen GitHub-Link](https://github.com/wolpa29/homeassistant-pv-forecast) hinzufügen. Wähle als Typ **Integration**.
+Wähle einen der beiden Wege und nutze ihn auch für Updates.
 
-**Du nutzt HACS?** Öffne **HACS → ⋮ → Benutzerdefinierte Repositories**. Füge `https://github.com/wolpa29/homeassistant-pv-forecast` als **Integration** hinzu. Suche nach **PV Forecast** und wähle **Herunterladen**. Nutze pro System einen Installationsweg.
+- **HACS** · Suche nach **PV Forecast** und wähle **Herunterladen**.
+- **Marketplace** · Öffne **PV Forecast** und wähle **Installieren**. Verbinde bei Bedarf GitHub.
 
-Starte Home Assistant neu. Falls sich die Einrichtung nicht öffnet, gehe zu **Einstellungen → Geräte & Dienste → Integration hinzufügen → PV Forecast**.
+**Starte Home Assistant neu.** Falls die Ersteinrichtung nicht automatisch startet, öffne **Einstellungen → Geräte & Dienste → Integration hinzufügen → PV Forecast**.
 
 **Schon installiert?** Behalte deinen Eintrag. Hast du InfluxDB schon vor 0.9.2 genutzt, [richte den Lesezugang einmal neu ein](model.de.md#influxdb-optional). Der Recorder läuft weiter. Nutzt du noch den alten Planer oder die zweite Prognose? Lies zuerst die [Hinweise zum Update](reference.md#updating).
 
